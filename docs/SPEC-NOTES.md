@@ -193,16 +193,16 @@ Order status shown as `expired` whenever `status = 'pending' AND expires_at <= n
 
 | ID | Requirement | Status |
 |---|---|---|
-| M1 | `POST /api/orgs` (name, slug) -> `201 {org}`, creator becomes owner. | Todo |
-| M2 | Slug `^[a-z0-9-]{3,40}$` (uppercase -> 400). Duplicate -> 409 slug_taken. Name 1 to 200. | Todo |
-| M3 | `GET /api/orgs` -> paginated orgs the caller belongs to, each with `role`. | Todo |
-| M4 | `GET /api/orgs/{orgId}` (member) -> `200 {org}`. Non-member -> 404. | Todo |
-| M5 | `GET /api/orgs/{orgId}/members` (member) -> paginated `{user, role}`. | Todo |
-| M6 | `POST .../members` (owner) with email, role -> `201 {user, role}`. No such user -> 404. Already member -> 409 already_member. Bad role -> 400. | Todo |
-| M7 | `PATCH .../members/{userId}` (owner) with role -> `200 {user, role}`. Not a member -> 404. | Todo |
-| M8 | `DELETE .../members/{userId}` (owner) -> 204. Not a member -> 404. | Todo |
-| M9 | At least one owner always. Last owner removed or demoted -> 409 last_owner, including concurrent mutual demotion. | Todo |
-| M10 | Staff on owner-only routes -> 403. Non-member on any org route -> 404. | Todo |
+| M1 | `POST /api/orgs` (name, slug) -> `201 {org}`, creator becomes owner. | Done |
+| M2 | Slug `^[a-z0-9-]{3,40}$` (uppercase -> 400). Duplicate -> 409 slug_taken. Name 1 to 200. | Done |
+| M3 | `GET /api/orgs` -> paginated orgs the caller belongs to, each with `role`. | Done |
+| M4 | `GET /api/orgs/{orgId}` (member) -> `200 {org}`. Non-member -> 404. | Done |
+| M5 | `GET /api/orgs/{orgId}/members` (member) -> paginated `{user, role}`. | Done |
+| M6 | `POST .../members` (owner) with email, role -> `201 {user, role}`. No such user -> 404. Already member -> 409 already_member. Bad role -> 400. | Done |
+| M7 | `PATCH .../members/{userId}` (owner) with role -> `200 {user, role}`. Not a member -> 404. | Done |
+| M8 | `DELETE .../members/{userId}` (owner) -> 204. Not a member -> 404. | Done |
+| M9 | At least one owner always. Last owner removed or demoted -> 409 last_owner, including concurrent mutual demotion. | Done |
+| M10 | Staff on owner-only routes -> 403. Non-member on any org route -> 404. | Done |
 
 **GOTCHAS**
 - **Mutual demotion:** every member PATCH or DELETE starts with `SELECT id FROM orgs WHERE id=$1 FOR UPDATE`, then counts owners.
@@ -434,6 +434,7 @@ When an addendum drops: log it below, then `/hk-change <text>`. The agent must: 
 
 | Time (ET) | Change | IDs |
 |---|---|---|
+| 12:05 | Orgs and members landed. GET /api/orgs ordered by join time (D37). Member PATCH/DELETE lock the org row and check last_owner before re-checking the caller's role, so mutual demotion gives 200 + 409 (D38) | M1-M10 |
 | 12:30 | hk-reviewer fixes: concurrent correct logins no longer get 429 (lock held through verify, failures-only recording); implausible login input is 401 not 400; threshold documented (D35, D36) | A4, A5 |
 | 12:10 | Auth landed. Login limit uses a per-email advisory lock to count and reserve an attempt, so concurrent guesses cannot exceed 11 x 401 | A1-A9 |
 | 11:55 | Shared pipeline landed: auth.ts (401), guards.ts membership (404) and role (403), then readBody/assertKnownFields (400). Every new route uses it and gets its own precedence test | C10, C11 |
