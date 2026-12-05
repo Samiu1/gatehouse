@@ -33,6 +33,13 @@ describe('H9 SSRF checks', () => {
     expect(await checkWebhookUrl('http://93.184.216.34/', [], lookup)).toEqual({ address: '93.184.216.34', family: 4 });
   });
 
+  it('H9: a DNS answer that never comes is a 400 within the deadline, not a hang', async () => {
+    const hang: Lookup = () => new Promise(() => {});
+    const started = Date.now();
+    await expect(checkWebhookUrl('http://slow.test/', [], hang, 100)).rejects.toMatchObject({ code: 'validation_error' });
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
   it('H9: WEBHOOK_ALLOWED_HOSTS is an exact, case-insensitive hostname match and skips the check', async () => {
     expect(await checkWebhookUrl('http://LocalHost:9999/hook', ['localhost'], lookup)).toBeNull();
     await expect(checkWebhookUrl('http://localhost.evil.test/', ['localhost'], lookup)).rejects.toMatchObject({ code: 'validation_error' });

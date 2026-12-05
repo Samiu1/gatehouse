@@ -1,4 +1,4 @@
-import { lookup as dnsLookup } from 'node:dns/promises';
+import { Resolver } from 'node:dns/promises';
 import ipaddr from 'ipaddr.js';
 import { AppError } from '../http/errors.js';
 
@@ -8,7 +8,31 @@ export interface PinnedAddress {
   family: number;
 }
 
-const systemLookup: Lookup = (host) => dnsLookup(host, { all: true, verbatim: true });
+/** Whole-check budget for DNS. */
+const DNS_DEADLINE_MS = 3000;
+const resolver = new Resolver({ timeout: 1000, tries: 2 });
+
+/**
+ * D85: c-ares queries, not dns.lookup, so a hanging name server cannot occupy
+ * libuv's 4 worker threads that password hashing also needs. IPv4 answers first.
+ */
+const systemLookup: Lookup = async (host) => {
+  const [v4, v6] = await Promise.allSettled([resolver.resolve4(host), resolver.resolve6(host)]);
+  const found = [
+    ...(v4.status === 'fulfilled' ? v4.value.map((address) => ({ address, family: 4 })) : []),
+    ...(v6.status === 'fulfilled' ? v6.value.map((address) => ({ address, family: 6 })) : []),
+  ];
+  if (found.length === 0) throw new Error('ENOTFOUND');
+  return found;
+};
+
+function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('DNS deadline')), ms);
+  });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
 const bad = (message: string) => new AppError('validation_error', message);
 
 /** Only plain public unicast space. IPv4-mapped IPv6 is unwrapped first, so ::ffff:127.0.0.1 is loopback. */
@@ -28,7 +52,12 @@ function isPublic(address: string): boolean {
  * else 400. Returns the address to connect to, so delivery cannot be
  * re-pointed by a second DNS answer.
  */
-export async function checkWebhookUrl(raw: string, allowedHosts: string[], lookup: Lookup = systemLookup): Promise<PinnedAddress | null> {
+export async function checkWebhookUrl(
+  raw: string,
+  allowedHosts: string[],
+  lookup: Lookup = systemLookup,
+  deadlineMs: number = DNS_DEADLINE_MS,
+): Promise<PinnedAddress | null> {
   let url: URL;
   try {
     url = new URL(raw);
@@ -45,7 +74,7 @@ export async function checkWebhookUrl(raw: string, allowedHosts: string[], looku
     addresses = [{ address: literal, family: literal.includes(':') ? 6 : 4 }];
   } else {
     try {
-      addresses = await lookup(literal);
+      addresses = await withDeadline(lookup(literal), deadlineMs);
     } catch {
       throw bad('url host does not resolve');
     }

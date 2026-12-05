@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { newId } from '../../src/ids.js';
-import { deliverDue } from '../../src/workers/webhooks.js';
+import { deliverDue, startWebhookWorker } from '../../src/workers/webhooks.js';
 import { closeTestPool, makeApp, resetDb, testPool } from '../helpers/app.js';
 import { caller, seedPublishedEvent } from '../helpers/events.js';
 import { bearer, seedUser, type TestUser } from '../helpers/fixtures.js';
@@ -40,6 +40,7 @@ beforeEach(async () => {
 afterAll(async () => {
   await app.close();
   await closeTestPool();
+  server.closeAllConnections();
   await new Promise((r) => server.close(r));
 });
 
@@ -270,6 +271,53 @@ describe('H3-H8 delivery', () => {
     const s = await setup(['event.cancelled']);
     await buyAndPay(s.event.id, s.tt, s.buyer);
     expect(await count('webhook_events')).toBe(0);
+  });
+});
+
+describe('Phase 8 review fixes', () => {
+  it('H5: deleting a webhook while an order is being paid never fails the payment', async () => {
+    const s = await setup(['order.paid']);
+    const { order } = await buyAndPay(s.event.id, s.tt, s.buyer, false);
+    const client = await testPool().connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM webhooks WHERE id = $1', [s.webhook.id]);
+      const paying = call('POST', `/api/orders/${order.id}/pay`, s.buyer, { card_number: GOOD });
+      await new Promise((r) => setTimeout(r, 300));
+      await client.query('COMMIT');
+      const res = await paying;
+      expect(res.statusCode, res.body).toBe(200);
+    } finally {
+      client.release();
+    }
+    expect(await count('webhook_events')).toBe(0);
+  });
+
+  it('H5/H7: one org with slow receivers cannot hold up delivery for other orgs', async () => {
+    const slow = await setup(['order.paid']);
+    const fast = await setup(['order.paid']);
+    await testPool().query('UPDATE webhooks SET url = $2 WHERE id = $1', [slow.webhook.id, hookUrl('/slow')]);
+    await testPool().query(
+      `INSERT INTO webhook_events (id, webhook_id, event_type, payload_json, next_attempt_at)
+       SELECT 'slow' || g, $1, 'order.paid', '{}', now() - interval '1 minute' FROM generate_series(1, 40) g`,
+      [slow.webhook.id],
+    );
+    await testPool().query(
+      `INSERT INTO webhook_events (id, webhook_id, event_type, payload_json) VALUES ('fast1', $1, 'order.paid', '{}')`,
+      [fast.webhook.id],
+    );
+    handler = (req, res) => (req.url === '/slow' ? undefined : res.writeHead(200).end());
+    const stop = startWebhookWorker(
+      testPool(),
+      { retryBaseSeconds: BASE, allowedHosts: ['localhost'], timeoutMs: 2500 },
+      () => {},
+    );
+    const started = Date.now();
+    while (!hits.some((h) => h.path === '/hook') && Date.now() - started < 4000) await new Promise((r) => setTimeout(r, 25));
+    const elapsed = Date.now() - started;
+    await stop();
+    expect(elapsed).toBeLessThan(1500);
+    expect(hits.filter((h) => h.path === '/slow').length).toBeLessThanOrEqual(8);
   });
 });
 

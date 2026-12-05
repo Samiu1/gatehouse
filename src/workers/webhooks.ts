@@ -18,11 +18,14 @@ const MAX_ATTEMPTS = 5;
 const TIMEOUT_MS = 5000;
 /** A claimed row is invisible to other workers this long; after a crash it is retried with the same id (H7). */
 const LEASE_SECONDS = 60;
-const BATCH = 20;
+/** D87: sends in flight per process, and per org, so one org's slow receivers only slow that org. */
+const MAX_IN_FLIGHT = 64;
+const PER_ORG_IN_FLIGHT = 4;
 const INTERVAL_MS = 200;
 
 interface Claimed {
   id: string;
+  org_id: string;
   webhook_id: string;
   payload_json: string;
   attempts: number;
@@ -82,7 +85,10 @@ async function attempt(pool: Pool, row: Claimed, cfg: DeliveryConfig): Promise<v
   const ok = status !== null && status >= 200 && status < 300;
   const backoff = cfg.retryBaseSeconds * 2 ** (row.attempts - 1);
   await withTx(pool, async (tx) => {
-    // A webhook deleted mid-attempt takes its events and deliveries with it; then there is nothing to record.
+    // Webhook before event, the order DELETE takes them in (D86). A webhook deleted
+    // mid-attempt takes its events and deliveries with it; then there is nothing to record.
+    const hook = await tx.query('SELECT 1 FROM webhooks WHERE id = $1 FOR KEY SHARE', [row.webhook_id]);
+    if (!hook.rowCount) return;
     const live = await tx.query('SELECT 1 FROM webhook_events WHERE id = $1 FOR UPDATE', [row.id]);
     if (!live.rowCount) return;
     await tx.query('INSERT INTO webhook_deliveries (id, webhook_id, webhook_event_id, status_code) VALUES ($1, $2, $3, $4)', [
@@ -99,36 +105,87 @@ async function attempt(pool: Pool, row: Claimed, cfg: DeliveryConfig): Promise<v
 }
 
 /**
- * H5-H7: claim due rows (SKIP LOCKED, so concurrent workers never share one),
- * count the attempt and lease them, then deliver outside any transaction.
- * Returns how many were attempted.
+ * H5-H7, D87: claim up to `limit` due rows, round-robin across orgs and at most
+ * PER_ORG_IN_FLIGHT per org counting `busy` (sends this process already has
+ * running). SKIP LOCKED, so concurrent workers never share a row. The attempt
+ * is counted and the row leased in the claim, before anything is sent.
  */
-export async function deliverDue(pool: Pool, cfg: DeliveryConfig): Promise<number> {
+async function claim(pool: Pool, limit: number, busy: Map<string, number>): Promise<Claimed[]> {
+  if (limit <= 0) return [];
   const { rows } = await pool.query<Claimed>(
-    `UPDATE webhook_events e SET attempts = e.attempts + 1, next_attempt_at = now() + make_interval(secs => $1)
+    `WITH due AS (
+       SELECT e.id, row_number() OVER (PARTITION BY w.org_id ORDER BY e.next_attempt_at, e.id) AS n,
+              e.next_attempt_at, w.org_id
+         FROM webhook_events e JOIN webhooks w ON w.id = e.webhook_id
+        WHERE e.status = 'pending' AND e.next_attempt_at <= now()),
+     pick AS (
+       SELECT d.id FROM due d
+         LEFT JOIN unnest($3::text[], $4::int[]) AS b(org_id, busy) ON b.org_id = d.org_id
+        WHERE d.n <= $5 - coalesce(b.busy, 0)
+        ORDER BY d.n, d.next_attempt_at, d.id LIMIT $2)
+     UPDATE webhook_events e SET attempts = e.attempts + 1, next_attempt_at = now() + make_interval(secs => $1)
        FROM webhooks w
       WHERE w.id = e.webhook_id AND e.id IN (
-        SELECT id FROM webhook_events WHERE status = 'pending' AND next_attempt_at <= now()
-         ORDER BY next_attempt_at, id FOR UPDATE SKIP LOCKED LIMIT $2)
-     RETURNING e.id, e.webhook_id, e.payload_json, e.attempts, w.url, w.secret`,
-    [LEASE_SECONDS, BATCH],
+        SELECT id FROM webhook_events
+         WHERE id IN (SELECT id FROM pick) AND status = 'pending' AND next_attempt_at <= now()
+           FOR UPDATE SKIP LOCKED)
+     RETURNING e.id, w.org_id, e.webhook_id, e.payload_json, e.attempts, w.url, w.secret`,
+    [LEASE_SECONDS, limit, [...busy.keys()], [...busy.values()], PER_ORG_IN_FLIGHT],
   );
+  return rows;
+}
+
+/** Claim one round and wait for every send in it. Returns how many were attempted. */
+export async function deliverDue(pool: Pool, cfg: DeliveryConfig): Promise<number> {
+  const rows = await claim(pool, MAX_IN_FLIGHT, new Map());
   await Promise.all(rows.map((r) => attempt(pool, r, cfg)));
   return rows.length;
 }
 
-/** Background delivery loop; never part of an API request (H5). */
-export function startWebhookWorker(pool: Pool, cfg: DeliveryConfig, onError: (err: unknown) => void): () => void {
-  let running = false;
-  const timer = setInterval(() => {
-    if (running) return;
-    running = true;
-    deliverDue(pool, cfg)
-      .catch(onError)
-      .finally(() => {
-        running = false;
-      });
-  }, INTERVAL_MS);
+/**
+ * Background delivery, never part of an API request (H5). Keeps up to
+ * MAX_IN_FLIGHT sends running and claims again as soon as one finishes, so a
+ * slow receiver holds one slot, not the whole worker (D87). stop() resolves
+ * once in-flight sends have finished.
+ */
+export function startWebhookWorker(pool: Pool, cfg: DeliveryConfig, onError: (err: unknown) => void): () => Promise<void> {
+  const busy = new Map<string, number>();
+  const running = new Set<Promise<void>>();
+  let claiming = false;
+  let stopped = false;
+  const release = (org: string) => {
+    const left = (busy.get(org) ?? 1) - 1;
+    if (left > 0) busy.set(org, left);
+    else busy.delete(org);
+  };
+  const pump = async (): Promise<void> => {
+    if (claiming || stopped) return;
+    claiming = true;
+    try {
+      const rows = await claim(pool, MAX_IN_FLIGHT - running.size, busy);
+      for (const row of rows) {
+        busy.set(row.org_id, (busy.get(row.org_id) ?? 0) + 1);
+        const p: Promise<void> = attempt(pool, row, cfg)
+          .catch(onError)
+          .finally(() => {
+            running.delete(p);
+            release(row.org_id);
+            void pump();
+          });
+        running.add(p);
+      }
+    } catch (err) {
+      onError(err);
+    } finally {
+      claiming = false;
+    }
+  };
+  const timer = setInterval(() => void pump(), INTERVAL_MS);
   timer.unref();
-  return () => clearInterval(timer);
+  void pump();
+  return async () => {
+    stopped = true;
+    clearInterval(timer);
+    await Promise.allSettled([...running]);
+  };
 }

@@ -84,7 +84,9 @@ export async function fireWebhooks(tx: Tx, eventId: string, items: { type: Event
   const event = ev.rows[0];
   if (!event) return;
   const { rows: hooks } = await tx.query<{ id: string; events: string[]; scope: string; created_by: string | null }>(
-    'SELECT id, events, scope, created_by FROM webhooks WHERE org_id = $1 AND events && $2::text[]',
+    // D86: KEY SHARE so a concurrent DELETE either finishes first (row skipped) or waits for us; never an FK error.
+    `SELECT id, events, scope, created_by FROM webhooks WHERE org_id = $1 AND events && $2::text[]
+      ORDER BY id COLLATE "C" FOR KEY SHARE`,
     [event.org_id, [...new Set(items.map((i) => i.type))]],
   );
   const receivers = [];

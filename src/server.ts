@@ -21,7 +21,7 @@ async function main(): Promise<void> {
 
   const shutdown = async (): Promise<void> => {
     stopSweeper();
-    stopWebhooks();
+    await stopWebhooks();
     await app.close();
     await pool.end();
     process.exit(0);
