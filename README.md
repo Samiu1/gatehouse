@@ -9,7 +9,7 @@ A multi-tenant event ticketing API. Organizations run events and sell tickets; b
 Built to the hackathon spec in [`SPEC.md`](SPEC.md), plus Addendum A (teams). Requirement IDs, statuses and assumptions are in [`docs/SPEC-NOTES.md`](docs/SPEC-NOTES.md). Design decisions are in [`DECISIONS.md`](DECISIONS.md).
 
 ### Built with
-- Node 22, TypeScript, Fastify 5
+- Node 20 (container), TypeScript, Fastify 5
 - Postgres 16 (`pg` with a connection pool)
 - Vitest (integration tests via `app.inject` against a real Postgres)
 - Docker Compose
@@ -53,51 +53,80 @@ All errors have the shape `{"error":{"code":"...","message":"..."}}`. Checks run
 
 ## API reference
 
-All paths are under `/api`. "Owner" and "staff" are org roles; a team lead is staff who leads a team (Addendum A).
+All paths are under `/api`. Auth is `Authorization: Bearer <token>` from register or login. "Owner" and "staff" are org roles; a team lead is staff who leads a team (Addendum A). Every error is `{"error":{"code","message"}}`, checked in the order 401 → 404 → 403 → 400 → 409; every route can also return 401 (`unauthenticated`), 404 (`not_found`, including other orgs' and hidden events' resources) and 400 (`validation_error`) where it takes input. Lists take `?limit=` (default 50, values above 100 are capped at 100) and `?cursor=` and return `{items, next_cursor}`.
 
-| Method | Path | Who |
-|---|---|---|
-| GET | `/health` | Anyone |
-| POST | `/auth/register` | Anyone |
-| POST | `/auth/login` | Anyone |
-| POST | `/auth/logout` | Authenticated |
-| GET | `/me` | Authenticated |
-| POST | `/orgs` | Authenticated |
-| GET | `/orgs` | Authenticated |
-| GET | `/orgs/{orgId}` | Member |
-| GET, POST | `/orgs/{orgId}/members` | Member (GET), owner (POST) |
-| PATCH, DELETE | `/orgs/{orgId}/members/{userId}` | Owner |
-| GET, POST | `/orgs/{orgId}/teams` | Member (GET), owner or team lead (POST) |
-| PATCH, DELETE | `/orgs/{orgId}/teams/{teamId}` | Owner or a lead of the team |
-| GET, POST | `/orgs/{orgId}/teams/{teamId}/members` | Member (GET), owner or a lead of the team (POST) |
-| DELETE | `/orgs/{orgId}/teams/{teamId}/members/{userId}` | Owner or a lead of the team |
-| GET, POST | `/orgs/{orgId}/events` | Member (GET), owner, staff (POST) |
-| GET, PATCH | `/orgs/{orgId}/events/{eventId}` | Member (GET), owner, staff (PATCH) |
-| POST | `/orgs/{orgId}/events/{eventId}/publish` | Owner, staff |
-| POST | `/orgs/{orgId}/events/{eventId}/cancel` | Owner |
-| POST | `/orgs/{orgId}/events/{eventId}/ticket-types` | Owner, staff |
-| PATCH | `/orgs/{orgId}/events/{eventId}/ticket-types/{ttId}` | Owner, staff |
-| GET | `/events`, `/events/{eventId}` | Anyone (published events) |
-| POST | `/events/{eventId}/orders` | Authenticated (`Idempotency-Key` header) |
-| GET | `/orders/{orderId}` | Buyer, or owner or staff of the event's org |
-| POST | `/orders/{orderId}/pay`, `/orders/{orderId}/cancel` | Buyer |
-| GET | `/me/orders`, `/me/tickets` | Authenticated |
-| GET | `/orgs/{orgId}/orders` | Owner, staff |
-| POST | `/orgs/{orgId}/orders/{orderId}/refunds` | Owner (`Idempotency-Key` header) |
-| GET | `/orgs/{orgId}/ledger` | Owner, team lead (own events) |
-| POST, DELETE | `/events/{eventId}/ticket-types/{ttId}/waitlist` | Authenticated |
-| GET | `/events/{eventId}/ticket-types/{ttId}/waitlist/me` | Authenticated |
-| POST | `/orgs/{orgId}/events/{eventId}/check-in` | Owner, staff |
-| GET | `/orgs/{orgId}/events/{eventId}/attendees` | Owner, staff |
-| POST | `/orgs/{orgId}/events/{eventId}/attendees/import` | Owner, staff (multipart `file`) |
-| GET | `/orgs/{orgId}/events/{eventId}/attendees.csv` | Owner, staff |
-| PUT | `/orgs/{orgId}/events/{eventId}/cover` | Owner, staff (multipart `file`, PNG or JPEG, max 5 MB) |
-| GET | `/events/{eventId}/cover` | Anyone (published events) |
-| GET, POST | `/orgs/{orgId}/webhooks` | Owner, team lead (own webhooks) |
-| DELETE | `/orgs/{orgId}/webhooks/{webhookId}` | Owner, team lead (own webhooks) |
-| GET | `/orgs/{orgId}/webhooks/{webhookId}/deliveries` | Owner, team lead (own webhooks) |
+**Auth, orgs, members, teams**
 
-Lists are paginated with `?limit=` and `?cursor=` and return `{items, next_cursor}`.
+| Method | Path | Auth | Request | Success | Notable errors |
+|---|---|---|---|---|---|
+| GET | `/health` | None | | `200 {status}` | |
+| POST | `/auth/register` | None | `email`, `password` (10–1,024), `name` | `201 {user, token}` | 409 `email_taken` |
+| POST | `/auth/login` | None | `email`, `password` | `200 {user, token}` | 401 `unauthenticated`, 429 `rate_limited` |
+| POST | `/auth/logout` | Any user | | `204` | |
+| GET | `/me` | Any user | | `200 {user}` | |
+| POST | `/orgs` | Any user | `name`, `slug` | `201 {org}` (caller becomes owner) | 409 `slug_taken` |
+| GET | `/orgs` | Any user | | `200` list of orgs with the caller's `role` | |
+| GET | `/orgs/{orgId}` | Member | | `200 {org}` | |
+| GET | `/orgs/{orgId}/members` | Member | | `200` list of `{user, role}` | |
+| POST | `/orgs/{orgId}/members` | Owner | `email`, `role` | `201 {user, role}` | 403, 404 unknown user, 409 `already_member` |
+| PATCH | `/orgs/{orgId}/members/{userId}` | Owner | `role` | `200 {user, role}` | 403, 409 `last_owner` |
+| DELETE | `/orgs/{orgId}/members/{userId}` | Owner | | `204` | 403, 409 `last_owner` |
+| GET | `/orgs/{orgId}/teams` | Member | | `200` list of teams | |
+| POST | `/orgs/{orgId}/teams` | Owner, team lead | `name`, `parent_team_id?` | `201 {team}` | 403, 400 `team_too_deep` |
+| PATCH | `/orgs/{orgId}/teams/{teamId}` | Owner, lead of the team | `name?`, `parent_team_id?` | `200 {team}` | 403, 400 `team_cycle` / `team_too_deep` |
+| DELETE | `/orgs/{orgId}/teams/{teamId}` | Owner, lead of the team | | `204` | 403, 409 `team_not_empty` |
+| GET | `/orgs/{orgId}/teams/{teamId}/members` | Member | | `200` list of `{team_id, user, role}` | |
+| POST | `/orgs/{orgId}/teams/{teamId}/members` | Owner, lead of the team | `user_id`, `role` (lead/member) | `201 {team_id, user, role}` | 403, 409 `already_member` |
+| DELETE | `/orgs/{orgId}/teams/{teamId}/members/{userId}` | Owner, lead of the team | | `204` | 403 |
+
+**Events and ticket types**
+
+| Method | Path | Auth | Request | Success | Notable errors |
+|---|---|---|---|---|---|
+| POST | `/orgs/{orgId}/events` | Owner, staff | `title`, `description`, `timezone`, `starts_at_local`, `ends_at_local`, `team_id?` | `201 {event}` (draft) | 400 `invalid_local_time`, 403 |
+| GET | `/orgs/{orgId}/events` | Member | | `200` list, all statuses | |
+| GET | `/orgs/{orgId}/events/{eventId}` | Member | | `200 {event, ticket_types}` | |
+| PATCH | `/orgs/{orgId}/events/{eventId}` | Owner, staff | any create field | `200 {event}` | 409 `event_cancelled` |
+| POST | `/orgs/{orgId}/events/{eventId}/publish` | Owner, staff | | `200 {event}` | 409 `no_ticket_types`, `event_cancelled` |
+| POST | `/orgs/{orgId}/events/{eventId}/cancel` | Owner | | `200 {event}` (voids, refunds, clears waitlist) | 403, 409 `event_cancelled` |
+| POST | `/orgs/{orgId}/events/{eventId}/ticket-types` | Owner, staff | `name`, `price_cents`, `quantity`, `max_per_order?`, `sales_start?`, `sales_end?` | `201 {ticket_type}` | 409 `event_cancelled` |
+| PATCH | `/orgs/{orgId}/events/{eventId}/ticket-types/{ttId}` | Owner, staff | any create field | `200 {ticket_type}` | 409 `quantity_below_sold`, `event_cancelled` |
+| GET | `/events` | None | `?org={slug}` | `200` list of published events | |
+| GET | `/events/{eventId}` | None | | `200 {event, ticket_types}` (published only) | |
+
+**Orders, payments, refunds, ledger, waitlist**
+
+| Method | Path | Auth | Request | Success | Notable errors |
+|---|---|---|---|---|---|
+| POST | `/events/{eventId}/orders` | Any user | `items: [{ticket_type_id, quantity}]`, `Idempotency-Key` header | `201 {order, tickets}` (pending, or paid if free) | 400 `max_per_order_exceeded`, 409 `sold_out` / `sales_closed` / `idempotency_conflict` |
+| GET | `/orders/{orderId}` | Buyer, or owner/staff of the org | | `200 {order, tickets}` | |
+| POST | `/orders/{orderId}/pay` | Buyer | `card_number` | `200 {order, tickets}` | 400 `invalid_card`, 402 `payment_declined`, 403, 409 `invalid_order_state` |
+| POST | `/orders/{orderId}/cancel` | Buyer | | `200 {order}` | 403, 409 `invalid_order_state` |
+| GET | `/me/orders` | Any user | | `200` list of own orders | |
+| GET | `/me/tickets` | Any user | | `200` list of tickets held by the caller's email | |
+| GET | `/orgs/{orgId}/orders` | Owner, staff | | `200` list of the org's orders | |
+| POST | `/orgs/{orgId}/orders/{orderId}/refunds` | Owner | `ticket_ids: [...]`, `Idempotency-Key` header | `201 {refund, order}` | 403, 409 `invalid_order_state` / `already_refunded` / `ticket_checked_in` |
+| GET | `/orgs/{orgId}/ledger` | Owner, team lead (own events) | | `200 {items, next_cursor, summary}` | 403 |
+| POST | `/events/{eventId}/ticket-types/{ttId}/waitlist` | Any user | | `201 {position}` | 409 `not_sold_out` / `already_on_waitlist` |
+| DELETE | `/events/{eventId}/ticket-types/{ttId}/waitlist` | Any user | | `204` | 404 if not on the list |
+| GET | `/events/{eventId}/ticket-types/{ttId}/waitlist/me` | Any user | | `200 {position}` | 404 if not on the list |
+
+**Check-in, attendees, CSV, covers, webhooks**
+
+| Method | Path | Auth | Request | Success | Notable errors |
+|---|---|---|---|---|---|
+| POST | `/orgs/{orgId}/events/{eventId}/check-in` | Owner, staff | `code` | `200 {ticket}` | 404 unknown code, 409 `already_checked_in` / `ticket_void` |
+| GET | `/orgs/{orgId}/events/{eventId}/attendees` | Owner, staff | `?q=` name or email | `200` list of tickets (no codes) | |
+| POST | `/orgs/{orgId}/events/{eventId}/attendees/import` | Owner, staff | multipart `file`: CSV `email,name,ticket_type` | `200 {imported, errors: [{row, reason}]}` | 409 `sold_out` / `event_cancelled`, 413 `payload_too_large` |
+| GET | `/orgs/{orgId}/events/{eventId}/attendees.csv` | Owner, staff | | `200 text/csv` (formula-safe) | |
+| PUT | `/orgs/{orgId}/events/{eventId}/cover` | Owner, staff | multipart `file`: PNG or JPEG, max 5 MB | `200 {cover_url}` | 400 `unsupported_media_type`, 409 `event_cancelled`, 413 |
+| GET | `/events/{eventId}/cover` | None | | `200` image bytes (published events), ETag/304 | |
+| POST | `/orgs/{orgId}/webhooks` | Owner, team lead | `url`, `events: [...]` | `201 {webhook, secret}` (secret shown only here) | 403, 400 for blocked URLs |
+| GET | `/orgs/{orgId}/webhooks` | Owner, team lead (own) | | `200` list, without secrets | 403 |
+| DELETE | `/orgs/{orgId}/webhooks/{webhookId}` | Owner, team lead (own) | | `204` | 403 |
+| GET | `/orgs/{orgId}/webhooks/{webhookId}/deliveries` | Owner, team lead (own) | | `200` list of attempts with `status_code` and `created_at` | 403 |
+
+Webhook deliveries are signed: `X-Gatehouse-Timestamp` and `X-Gatehouse-Signature: sha256=<hex HMAC of "timestamp.body">`. Event types: `order.paid`, `order.refunded`, `ticket.checked_in`, `waitlist.promoted`, `event.cancelled`.
 
 ## Testing
 
@@ -107,7 +136,32 @@ npm run test:db   # throwaway Postgres 16 on 127.0.0.1:55432 (tmpfs)
 npm test          # vitest run
 ```
 
-Tests are named by requirement ID (for example `CI5: ...`) and cover the unhappy paths: 401/403/404, validation, duplicates, races and limits.
+Tests are named by requirement ID (for example `CI5: ...`) and cover the unhappy paths: 401/403/404, validation, duplicates, races and limits. 374 tests in 23 files; `docs/SPEC-NOTES.md` maps every requirement to its tests. Security (`SEC-*`) and load (`LOAD-*`) regression tests are in `tests/integration/security.test.ts` and `load.test.ts`.
+
+## Project structure
+
+```
+src/
+  app.ts, server.ts        Fastify app (routes, hooks) and process entry (workers, shutdown)
+  config.ts                env vars with defaults
+  db/                      pg pool + withTx, migration runner
+  http/                    auth, errors, validation, multipart, pagination, serializers, CSV
+  routes/                  one thin plugin per area
+  services/                business rules, locks and SQL (access.ts = team visibility)
+  workers/                 hold expiry + waitlist sweeper, webhook delivery
+migrations/                forward-only SQL, applied on start
+tests/                     unit/ and integration/ (one file per area), helpers/
+docs/                      ARCHITECTURE.md, SPEC-NOTES.md, templates
+.claude/, CLAUDE.md        the agent harness (see HARNESS.md)
+scripts/export-logs.sh     session log export into logs/
+```
+
+## Documentation
+
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): components, data model, lock order, security, concurrency and performance (with load results), change requests, known limits.
+- [`DECISIONS.md`](DECISIONS.md): every judgment call where the spec was silent (D1–D94).
+- [`docs/SPEC-NOTES.md`](docs/SPEC-NOTES.md): every requirement with status and its tests, and the change log.
+- [`HARNESS.md`](HARNESS.md): the agent setup used to build this.
 
 ## Architecture and decisions
 
@@ -128,6 +182,12 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for modules, the data model, 
 - Webhooks use a transactional outbox and a background worker with leased, fair delivery.
 - Cover images live in Postgres; the public GET answers revalidation with 304 and serves unchanged covers from a 64 MB in-memory cache.
 
-## Known limits and roadmap
+## Known limits
 
-- Open items are tracked in [`docs/SPEC-NOTES.md`](docs/SPEC-NOTES.md).
+- Rate limiting covers login only; registration and other writes are unlimited.
+- Background workers run inside the app process (safe with several replicas thanks to `SKIP LOCKED`, but not tuned for it).
+- Order creation for one ticket type serialises on its row lock (about 370 orders/s on a laptop), the price of never overselling.
+- Cover images are stored in Postgres (max 5 MB each); the cover cache is per process.
+- Webhook URLs whose host does not resolve are rejected at registration.
+
+More detail: [Known limits in ARCHITECTURE](docs/ARCHITECTURE.md#known-limits).

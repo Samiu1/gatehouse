@@ -6,22 +6,22 @@ Gatehouse is a single Fastify app (Node 20, TypeScript) backed by PostgreSQL 16.
 ## Components
 ```mermaid
 flowchart LR
-  Client([HTTP client]) -->|":8080 /api"| Auth
+  Client([HTTP client]) -->|":8080 /api"| Hooks
 
-  subgraph App["app container (Fastify)"]
-    Auth["onRequest: auth.ts<br/>bearer -> session (401)"] --> Guards["guards.ts<br/>parent chain + tenant (404)<br/>role / owner (403)"]
-    Guards --> Validate["validate.ts<br/>body, query, headers (400/413)"]
-    Validate --> Routes["routes/*<br/>thin plugins"]
-    Routes --> Services["services/<br/>inventory, idempotency, webhooks"]
-    Routes --> Ser["serializers.ts<br/>only JSON shape builder"]
-    Services --> Pool["db/pool.ts<br/>pg.Pool + withTx"]
-    Expiry["workers/expiry.ts<br/>sweep every 1-2 s"] --> Services
-    WH["workers/webhooks.ts<br/>outbox, SKIP LOCKED"] --> Pool
-    Migrate["db/migrate.ts<br/>runs before health = ok"] --> Pool
+  subgraph App["app container (Node 20, Fastify 5)"]
+    Hooks["onRequest: http/auth.ts<br/>bearer -> session (401)<br/>onSend: security headers"] --> Routes["routes/*<br/>thin plugins"]
+    Routes --> Access["services/access.ts<br/>membership, team visibility (404)<br/>role checks (403)"]
+    Routes --> Validate["http/validate.ts, multipart.ts<br/>body, query, files (400/413)"]
+    Routes --> Services["services/*<br/>orders, payments, refunds, waitlist,<br/>attendees, import, covers, teams, webhooks"]
+    Routes --> Ser["http/serializers.ts<br/>the only JSON shape builder"]
+    Services --> Pool["db/pool.ts<br/>pg.Pool (20) + withTx"]
+    Expiry["workers/expiry.ts<br/>every 250 ms: expire holds,<br/>promote waitlists (SKIP LOCKED)"] --> Pool
+    WH["workers/webhooks.ts<br/>outbox delivery pool (SKIP LOCKED)"] --> Pool
+    Migrate["db/migrate.ts<br/>runs on start"] --> Pool
   end
 
-  Pool --> DB[("db container<br/>Postgres 16")]
-  WH -->|"SSRF check + DNS-pinned undici<br/>5 s timeout, no redirects"| Receiver([Webhook receiver])
+  Pool --> DB[("db container<br/>Postgres 16, named volume")]
+  WH -->|"SSRF re-check, pinned address,<br/>HMAC signature, 5 s timeout, no redirects"| Receiver([Webhook receiver])
 ```
 
 ## Module layout
@@ -31,11 +31,12 @@ flowchart LR
 | `src/db/pool.ts`, `migrate.ts` | Pool, `withTx(fn)`, forward-only `migrations/*.sql` tracked in `schema_migrations` |
 | `src/http/errors.ts` | `AppError` + exact status/code registry |
 | `src/http/pagination.ts` | HMAC-signed keyset cursors, scoped per endpoint and parent ids |
-| `src/http/auth.ts`, `guards.ts`, `validate.ts` | The 401 -> 404 -> 403 -> 400 pipeline |
+| `src/http/auth.ts`, `validate.ts`, `multipart.ts` | Bearer sessions (401); body, query and upload validation (400/413) that runs after the access checks |
+| `src/routes/*.ts` | One Fastify plugin per area; parse params, call `access.ts` and a service, serialize |
 | `src/http/serializers.ts` | Every API and webhook payload, snake_case, `toISOString()` dates |
 | `src/services/inventory.ts` | `consumedSql()`: the inventory equation, written once and used by every stock read |
 | `src/services/orders.ts`, `payments.ts`, `orderQueries.ts` | Order creation, pay and cancel under the lock order; order and ticket reads |
-| `src/workers/expiry.ts` | Sweeper: every 1 s marks overdue pending orders `expired` (`SKIP LOCKED`) |
+| `src/workers/expiry.ts` | Sweeper: every 250 ms marks overdue pending orders `expired` and promotes waitlists of open events (`SKIP LOCKED`) |
 | `src/routes/covers.ts`, `src/services/covers.ts`, `src/http/multipart.ts` | Phase 9: cover upload (magic-byte detection, upsert under the event lock) and public cover GET; multipart registration and file reading shared with import |
 | `src/routes/attendeeImport.ts`, `src/services/attendeeImport.ts`, `src/http/csvParse.ts` | Phase 10: CSV import (multipart, RFC 4180 parsing, row validation, comp tickets under the order lock order) |
 | `src/services/webhooks.ts`, `ssrf.ts`, `src/workers/webhooks.ts` | Phase 8: webhook management and the transactional outbox (`fireWebhooks`), SSRF checks with a pinned address, and the leased delivery worker with backoff |
@@ -45,15 +46,14 @@ flowchart LR
 | `src/services/access.ts` | Addendum A: the one rule for who sees and leads which events (owner, staff in no team, staff in teams via a recursive CTE over the team tree) |
 | `src/services/teams.ts` | Team tree and team memberships; every change locks the org row |
 | `src/services/idempotency.ts` | Insert-first replay engine |
-| `src/services/webhooks.ts` | Outbox writer, SSRF checks, pinned delivery |
-| `tests/` | `helpers`, `integration`, `concurrency` |
+| `tests/` | `helpers` (app, fixtures, events, teams, multipart), `unit` (config, ids, SSRF), `integration` (one file per area, plus `security` and `load`) |
 
 ## Invariants (never violate)
 1. **Error pipeline:** 401 auth -> 404 resource / parent chain / tenant -> 403 role or ownership -> 400/413 validation -> 409 state -> 402 payment.
 2. **Parent-chain scoping:** nested routes check the full chain in SQL (`tt.event_id = event.id AND event.org_id = org.id`). Mismatch is 404, never 403.
 3. **Global lock order:** idempotency key -> orgs -> events -> ticket_types (by id, `COLLATE "C"`) -> orders (by id) -> tickets (by id) -> waitlist_entries. This order prevents deadlocks. Order creates, pays and ledger writes touch the org row only through foreign keys (a key-share, after the event lock), so nothing that takes an event lock may first lock the org. Teams (D58): tree and membership changes lock the org FOR UPDATE and never touch event locks; event updates lock the event, then key-share the target team; event creates key-share the org, then the team; team delete takes the team FOR UPDATE after the org. Pay and cancel share-lock the order's ticket types before the order, so a new order cannot resell a hold while it is being paid.
-4. **Inventory equation:** `consumed = tickets(valid, checked_in) + qty of pending orders with expires_at > statement_timestamp()`; `remaining = max(0, quantity - consumed)`. Clocks are read in a statement issued after the row locks, never at transaction start.
-5. **Release is lazy:** a hold stops counting the moment its order leaves `pending` or passes `expires_at`; there is no separate release step to forget. Waitlist promotion (Phase 6) will run in the same transaction as each expiry, cancel and refund. Event cancellation releases without promoting.
+4. **Inventory equation:** `consumed = tickets(valid, checked_in) + qty of pending orders with expires_at > statement_timestamp()`; `remaining = max(0, quantity - consumed - waiting)`, where `waiting` is the number of people on the ticket type's waitlist (D74). Clocks are read in a statement issued after the row locks, never at transaction start.
+5. **Release is lazy:** a hold stops counting the moment its order leaves `pending` or passes `expires_at`; there is no separate release step to forget. Freed units go to the waitlist first: promotion runs inside order cancel, refund and order creation, on buyer reads, and in the sweeper. Event cancellation releases without promoting.
 
 ## Data model
 Opaque IDs: 16 random bytes, base64url, stored as TEXT. Each paginated table has a `seq BIGSERIAL` tie-breaker for `(created_at, seq)` keyset pagination.
@@ -62,13 +62,14 @@ Opaque IDs: 16 random bytes, base64url, stored as TEXT. Each paginated table has
 |---|---|---|
 | Identity | `users`, `sessions`, `login_attempts` | UNIQUE(email_lower); sessions keyed by token SHA-256; (email_lower, created_at) for the rate limit |
 | Tenancy | `orgs`, `memberships` | UNIQUE(slug); PK(org_id, user_id); role CHECK owner/staff |
-| Catalog | `events`, `event_covers`, `ticket_types` | status CHECK draft/published/cancelled; partial index on published; cover bytes in their own table |
+| Catalog | `events`, `event_covers`, `ticket_types` | status CHECK draft/published/cancelled; partial index on published; `events.has_cover` flag so lists never read cover bytes; cover PK(event_id), one row per event |
+| Teams (Addendum A) | `teams`, `team_memberships`, `events.team_id` | Team tree via `parent_team_id` (index), depth and cycle checks under the org row lock; PK(team_id, user_id); role CHECK lead/member; `events_team_idx` |
 | Sales | `orders`, `order_items`, `tickets`, `waitlist_entries` | partial (expires_at) WHERE pending; UNIQUE ticket code; partial (ticket_type_id) WHERE valid/checked_in; UNIQUE(ticket_type_id, user_id) |
 | Money | `refunds`, `ledger_entries` | Append-only ledger, type CHECK payment/refund; (org_id, type) INCLUDE amount_cents for the summary |
 | Idempotency | `idempotency_keys` | PK(user_id, scope, key) is the concurrency guard |
-| Webhooks | `webhooks`, `webhook_events`, `webhook_deliveries` | Outbox partial (next_attempt_at) WHERE pending; CASCADE from webhook |
+| Webhooks | `webhooks`, `webhook_events`, `webhook_deliveries` | `created_by` and `scope` (owner/lead) fixed at creation; outbox partial (next_attempt_at) WHERE pending; CASCADE from webhook to events to deliveries, each cascade column indexed (LOAD-1) |
 
-Full column list: `docs/SPEC-NOTES.md` §3.
+Every list is keyset-paginated on `(scope, created_at, seq)` with a matching index (see the index list in `migrations/001_init.sql` to `006_load_indexes.sql`). Full column list: `docs/SPEC-NOTES.md` §3.
 
 ## Errors and response shapes
 - Every non-2xx: `{"error":{"code":"<code>","message":"<detail>"}}`. Codes are fixed per status in `errors.ts` (SPEC-NOTES §4).
@@ -140,6 +141,23 @@ What is covered, and the test that proves it. Attacker pass on 2026-12-05: 2,132
 
 Known gaps: no rate limit on registration or on write routes other than login; the rate limiter is per process.
 
+## Key decisions
+
+Every judgment call is in [`DECISIONS.md`](../DECISIONS.md) (D1–D94). The ones that shape the system:
+
+| Decision | Where |
+|---|---|
+| Error precedence 401 -> 404 -> 403 -> 400 -> 409, bodies parsed but checked only after the guards | D2, D3, D33 |
+| One global lock order; nothing that locks an event may first lock the org | D38, D58, D61, invariant 3 |
+| Insert-first idempotency keyed by (user, scope, key); concurrent duplicates wait and replay one response | D17, D62 |
+| Stock computed from tickets and live holds, never a counter; holds lapse at `expires_at`; waitlist reserves units | D19, D74 |
+| Waitlist promotion: one batched helper, run wherever units are freed | D25, D70, D71, D75 |
+| `access.ts` is the single visibility rule for teams; hidden events are 404 | D55, D57, D59, D72 |
+| Webhooks: transactional outbox, leased fair delivery pool, SSRF checks with a pinned address | D80–D88, D93 |
+| CSV export neutralises formulas; import stores names verbatim | D30, D77, D79, D89, D90 |
+| Covers live in Postgres with ETag/304 and an in-memory cache | D91–D92 |
+| Security headers on every response; 30 s request timeout | D93 |
+
 ## Key tradeoffs
 | Choice | Gain | Cost |
 |---|---|---|
@@ -148,3 +166,25 @@ Known gaps: no rate limit on registration or on write routes other than login; t
 | Lazy expiry + sweeper | Exact behaviour at the deadline | Every read path must apply the `expires_at` rule |
 | Outbox in Postgres | Webhooks never lost or doubled across restarts; API never waits on them | Delivery delay of one worker tick |
 | In-process workers | One container, `docker compose up` only | Workers scale with the app, not separately |
+| Covers in Postgres, not object storage | One volume, transactional replace, no extra service | Bytes cross the DB connection; mitigated by ETag/304 and a 64 MB cache |
+| Hand-written validators, no schema library | Exact error precedence (401 -> 404 -> 403 -> 400) and messages | More code per route |
+
+## Change requests
+
+**Addendum A: Teams** (received mid-event, handled with `/hk-change` as AD1–AD12):
+
+- New tables `teams` and `team_memberships` and a nullable `events.team_id` (migration 003); no existing column changed.
+- Visibility moved into one module, `services/access.ts`, used by every event route (events, ticket types, orders, refunds, waitlist, check-in, attendees, CSV, import, covers, webhooks, ledger): staff in teams see only their subtree's events, and anything else is 404 exactly like a missing row.
+- Team leads gained narrow powers on existing routes: manage their subtree, read the ledger for events they lead, own webhooks that receive only their events (AD12, migration 005).
+- Concurrency: every tree or membership change locks the org row (D58), and role checks are repeated under that lock (D59). Concurrent A-under-B / B-under-A moves give one 200 and one `team_cycle`.
+- Phases built after the addendum (waitlist, check-in, webhooks, covers, import) were written against `access.ts` from the start.
+
+## Known limits
+
+- Rate limiting covers login only (10 failures per email per minute); registration and write routes are unlimited, and the limiter state is per database, not per client IP.
+- Workers run inside the app process; several app replicas would each run them (safe thanks to `SKIP LOCKED`, but not tuned for it).
+- Order creation for one ticket type serialises on its row lock (about 370 orders/s on a laptop); that is the cost of never overselling.
+- Cover images are stored in Postgres and capped at 5 MB; the cover cache is per process.
+- Webhook URLs whose host does not resolve are rejected at registration, even though delivery re-checks the address anyway.
+- In CSV import, a row of only spaces or commas is reported as an error rather than skipped.
+- Ledger pagination uses each entry's creation time; a page and the summary are read in separate snapshots.
