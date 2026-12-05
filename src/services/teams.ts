@@ -1,8 +1,8 @@
 import { withTx, type Pool, type Tx } from '../db/pool.js';
 import { AppError } from '../http/errors.js';
 import type { Cursor } from '../http/pagination.js';
-import { newId } from '../ids.js';
-import { isOwner, subtreeOf, type Access } from './access.js';
+import { isId, newId } from '../ids.js';
+import { isOwner, loadAccess, subtreeOf, type Access } from './access.js';
 
 export interface TeamRow {
   id: string;
@@ -30,14 +30,19 @@ const COLS = 't.id, t.seq, t.org_id, t.name, t.parent_team_id, t.created_at';
 const notFound = () => new AppError('not_found', 'Not found');
 const forbidden = () => new AppError('forbidden', 'Forbidden');
 
-/** AD5: every change to the team tree or its memberships serializes on the org row. */
-async function lockOrg(tx: Tx, orgId: string): Promise<void> {
-  await tx.query('SELECT id FROM orgs WHERE id = $1 FOR UPDATE', [orgId]);
+/**
+ * AD5: every change to the team tree or its memberships serializes on the org
+ * row. The caller's role and led teams are re-read under that lock (D59), so an
+ * owner demoted mid-request is treated as staff, like D38 for org members.
+ */
+async function lockOrg(tx: Tx, a: Access): Promise<Access> {
+  await tx.query('SELECT id FROM orgs WHERE id = $1 FOR UPDATE', [a.orgId]);
+  return loadAccess(tx, a.orgId, a.userId);
 }
 
 /** Team of this org, else 404 (other orgs' teams look the same as missing ones). */
 export async function getTeam(db: Pool | Tx, orgId: string, teamId: unknown): Promise<TeamRow> {
-  if (typeof teamId !== 'string' || teamId.length > 64) throw notFound();
+  if (!isId(teamId)) throw notFound();
   const { rows } = await db.query<TeamRow>(`SELECT ${COLS} FROM teams t WHERE t.id = $1 AND t.org_id = $2`, [
     teamId,
     orgId,
@@ -86,9 +91,9 @@ async function ledRoots(tx: Tx, orgId: string, userId: string) {
 }
 
 /** AD2, AD4: root teams are owner-only; child teams need the owner or a lead of the parent or an ancestor. */
-export async function createTeam(pool: Pool, a: Access, name: string, parentId: string | null): Promise<TeamRow> {
+export async function createTeam(pool: Pool, caller: Access, name: string, parentId: string | null): Promise<TeamRow> {
   return withTx(pool, async (tx) => {
-    await lockOrg(tx, a.orgId);
+    const a = await lockOrg(tx, caller);
     if (parentId !== null) await getTeam(tx, a.orgId, parentId);
     const allowed = isOwner(a) || (parentId !== null && (await leadsTeam(tx, a.orgId, a.userId, parentId)));
     if (!allowed) throw forbidden();
@@ -106,13 +111,15 @@ export async function createTeam(pool: Pool, a: Access, name: string, parentId: 
 /** AD2, AD4: owner only. team_cycle is checked before team_too_deep; the moved subtree's height counts. */
 export async function updateTeam(
   pool: Pool,
-  orgId: string,
+  caller: Access,
   teamId: string,
   patch: { name?: string; parent_team_id?: string | null },
 ): Promise<TeamRow> {
   return withTx(pool, async (tx) => {
-    await lockOrg(tx, orgId);
+    const a = await lockOrg(tx, caller);
+    const orgId = a.orgId;
     const team = await getTeam(tx, orgId, teamId);
+    if (!isOwner(a)) throw forbidden();
     const parentId = patch.parent_team_id === undefined ? team.parent_team_id : patch.parent_team_id;
     if (patch.parent_team_id !== undefined && parentId !== null) {
       await getTeam(tx, orgId, parentId);
@@ -132,10 +139,13 @@ export async function updateTeam(
 }
 
 /** AD4: child teams or events in any status block deletion. Memberships go with the team. */
-export async function deleteTeam(pool: Pool, orgId: string, teamId: string): Promise<void> {
+export async function deleteTeam(pool: Pool, caller: Access, teamId: string): Promise<void> {
   await withTx(pool, async (tx) => {
-    await lockOrg(tx, orgId);
-    await getTeam(tx, orgId, teamId);
+    const a = await lockOrg(tx, caller);
+    await getTeam(tx, a.orgId, teamId);
+    if (!isOwner(a)) throw forbidden();
+    // D58: waits for event writes that key-share this team, so their events are counted below.
+    await tx.query('SELECT 1 FROM teams WHERE id = $1 FOR UPDATE', [teamId]);
     const { rows } = await tx.query<{ busy: boolean }>(
       `SELECT EXISTS (SELECT 1 FROM teams WHERE parent_team_id = $1)
            OR EXISTS (SELECT 1 FROM events WHERE team_id = $1) AS busy`,
@@ -171,7 +181,7 @@ export async function listTeamMembers(pool: Pool, teamId: string, limit: number,
 }
 
 export async function isTeamMember(db: Pool | Tx, teamId: string, userId: unknown): Promise<boolean> {
-  if (typeof userId !== 'string' || userId.length > 64) return false;
+  if (!isId(userId)) return false;
   const { rowCount } = await db.query('SELECT 1 FROM team_memberships WHERE team_id = $1 AND user_id = $2', [
     teamId,
     userId,
@@ -194,13 +204,13 @@ async function teamIdsOf(tx: Tx, orgId: string, userId: string): Promise<string[
  */
 export async function addTeamMember(
   pool: Pool,
-  a: Access,
+  caller: Access,
   teamId: string,
   userId: string,
   role: 'lead' | 'member',
 ): Promise<TeamMemberRow> {
   return withTx(pool, async (tx) => {
-    await lockOrg(tx, a.orgId);
+    const a = await lockOrg(tx, caller);
     await getTeam(tx, a.orgId, teamId);
     const { rowCount } = await tx.query('SELECT 1 FROM memberships WHERE org_id = $1 AND user_id = $2', [a.orgId, userId]);
     if (!rowCount) throw notFound();
@@ -225,9 +235,9 @@ export async function addTeamMember(
 }
 
 /** AD3: a lead may remove within their subtree, but never from a user's last team (themselves included). */
-export async function removeTeamMember(pool: Pool, a: Access, teamId: string, userId: string): Promise<void> {
+export async function removeTeamMember(pool: Pool, caller: Access, teamId: string, userId: string): Promise<void> {
   await withTx(pool, async (tx) => {
-    await lockOrg(tx, a.orgId);
+    const a = await lockOrg(tx, caller);
     await getTeam(tx, a.orgId, teamId);
     if (!(await isTeamMember(tx, teamId, userId))) throw notFound();
     if (!isOwner(a)) {

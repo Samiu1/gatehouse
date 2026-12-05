@@ -4,6 +4,7 @@ import { AppError } from '../http/errors.js';
 import { buildPage, decodeCursor, parseLimit } from '../http/pagination.js';
 import { serializeMember, serializeTeam } from '../http/serializers.js';
 import { assertKnownFields, readBody, requireString } from '../http/validate.js';
+import { isId } from '../ids.js';
 import { isOwner, loadAccess, type Access } from '../services/access.js';
 import {
   addTeamMember,
@@ -55,9 +56,10 @@ async function assertTargetInOrg(app: FastifyInstance, a: Access, req: FastifyRe
     return;
   }
   if (typeof userId !== 'string') return;
+  if (!isId(userId)) throw new AppError('not_found', 'Not found');
   const { rowCount } = await app.pool.query('SELECT 1 FROM memberships WHERE org_id = $1 AND user_id = $2', [
     a.orgId,
-    userId.slice(0, 64),
+    userId,
   ]);
   if (!rowCount) throw new AppError('not_found', 'Not found');
 }
@@ -92,7 +94,7 @@ export async function teamRoutes(app: FastifyInstance): Promise<void> {
     const patch: { name?: string; parent_team_id?: string | null } = {};
     if (body.name !== undefined) patch.name = readName(body);
     if ('parent_team_id' in body) patch.parent_team_id = readParent(body);
-    return { team: serializeTeam(await updateTeam(app.pool, a.orgId, team.id, patch)) };
+    return { team: serializeTeam(await updateTeam(app.pool, a, team.id, patch)) };
   });
 
   app.delete<{ Params: TeamParams }>('/orgs/:orgId/teams/:teamId', async (req, reply) => {
@@ -100,7 +102,7 @@ export async function teamRoutes(app: FastifyInstance): Promise<void> {
     const team = await getTeam(app.pool, a.orgId, req.params.teamId);
     if (!isOwner(a)) throw forbidden();
     assertKnownFields(readBody(req), []);
-    await deleteTeam(app.pool, a.orgId, team.id);
+    await deleteTeam(app.pool, a, team.id);
     reply.status(204).send();
   });
 

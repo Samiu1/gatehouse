@@ -2,10 +2,9 @@ import { withTx, type Pool, type Tx } from '../db/pool.js';
 import { AppError } from '../http/errors.js';
 import type { Cursor } from '../http/pagination.js';
 import type { EventShape } from '../http/serializers.js';
-import { newId } from '../ids.js';
+import { isId, newId } from '../ids.js';
 import { localToUtc } from '../time.js';
 import { eventVisibleSql, visibleTeamsParam, type Access } from './access.js';
-import { getTeam } from './teams.js';
 
 export type EventRow = EventShape & { seq: number };
 
@@ -38,13 +37,17 @@ export function assertNotCancelled(status: string): void {
 }
 
 /**
- * AD5, AD6: event writes key-share lock the org row, so a team cannot be
- * deleted (org FOR UPDATE) while an event is being attached to it. The team is
- * re-read under that lock: other orgs' or deleted teams are 404.
+ * AD5, AD6 (D58): key-share the target team row, so a team delete (team FOR
+ * UPDATE) waits for us or we see it gone (404, as for other orgs' teams).
+ * Callers take this lock after any event lock: nothing holding a team lock
+ * ever waits on an event, so the order and team paths cannot deadlock.
  */
-async function lockOrgAndCheckTeam(tx: Tx, orgId: string, teamId: string | null): Promise<void> {
-  await tx.query('SELECT id FROM orgs WHERE id = $1 FOR KEY SHARE', [orgId]);
-  if (teamId !== null) await getTeam(tx, orgId, teamId);
+async function lockTeam(tx: Tx, orgId: string, teamId: string | null): Promise<void> {
+  if (teamId === null) return;
+  const found = isId(teamId)
+    ? await tx.query('SELECT 1 FROM teams WHERE id = $1 AND org_id = $2 FOR KEY SHARE', [teamId, orgId])
+    : { rowCount: 0 };
+  if (!found.rowCount) throw new AppError('not_found', 'Not found');
 }
 
 export async function createEvent(
@@ -55,7 +58,9 @@ export async function createEvent(
 ): Promise<EventRow> {
   const { startsAt, endsAt } = toInstants(f);
   return withTx(pool, async (tx) => {
-    await lockOrgAndCheckTeam(tx, orgId, team.id);
+    // The insert key-shares the org row through its foreign key anyway; taking it first keeps org before team.
+    await tx.query('SELECT id FROM orgs WHERE id = $1 FOR KEY SHARE', [orgId]);
+    await lockTeam(tx, orgId, team.id);
     team.authorize();
     const { rows } = await tx.query<EventRow>(
       `INSERT INTO events AS e (id, org_id, team_id, title, description, timezone, starts_at_local, ends_at_local,
@@ -107,8 +112,8 @@ export async function updateEvent(
   move?: { to: string | null; authorize: (from: string | null, to: string | null) => void },
 ): Promise<EventRow> {
   return withTx(pool, async (tx) => {
-    await lockOrgAndCheckTeam(tx, orgId, move?.to ?? null);
     const current = await getEvent(tx, eventId, 'FOR UPDATE');
+    await lockTeam(tx, orgId, move?.to ?? null);
     const teamId = move ? move.to : current.team_id;
     if (move) move.authorize(current.team_id, move.to);
     const next: EventFields = { ...current, ...patch };

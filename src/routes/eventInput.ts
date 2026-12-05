@@ -84,10 +84,10 @@ export function ticketTypeCreate(body: Body): TicketTypeFields {
   };
 }
 
-/** AD6: team_id is a string id or null; undefined means "not sent". Other-org ids are 404 later. */
+/** AD6: team_id is a string or null; undefined means "not sent". Unknown, malformed or other-org ids are 404 later (C8). */
 export function readTeamId(body: Body): string | null | undefined {
   const v = body.team_id;
   if (v === undefined || v === null) return v;
-  if (typeof v !== 'string' || v.length > 64) throw new AppError('validation_error', 'team_id must be a string or null');
+  if (typeof v !== 'string') throw new AppError('validation_error', 'team_id must be a string or null');
   return v;
 }
