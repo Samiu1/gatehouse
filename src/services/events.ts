@@ -4,6 +4,8 @@ import type { Cursor } from '../http/pagination.js';
 import type { EventShape } from '../http/serializers.js';
 import { newId } from '../ids.js';
 import { localToUtc } from '../time.js';
+import { eventVisibleSql, visibleTeamsParam, type Access } from './access.js';
+import { getTeam } from './teams.js';
 
 export type EventRow = EventShape & { seq: number };
 
@@ -16,7 +18,7 @@ export interface EventFields {
   ends_at_local: unknown;
 }
 
-const COLS = `e.id, e.seq, e.org_id, e.title, e.description, e.timezone, e.starts_at_local,
+const COLS = `e.id, e.seq, e.org_id, e.team_id, e.title, e.description, e.timezone, e.starts_at_local,
   e.ends_at_local, e.starts_at, e.ends_at, e.status, e.has_cover, e.created_at`;
 const notFound = () => new AppError('not_found', 'Not found');
 const KEYSET = `($2::timestamptz IS NULL OR (e.created_at, e.seq) > ($2::timestamptz, $3::bigint))
@@ -35,15 +37,35 @@ export function assertNotCancelled(status: string): void {
   if (status === 'cancelled') throw new AppError('event_cancelled', 'Event is cancelled');
 }
 
-export async function createEvent(pool: Pool, orgId: string, f: EventFields): Promise<EventRow> {
+/**
+ * AD5, AD6: event writes key-share lock the org row, so a team cannot be
+ * deleted (org FOR UPDATE) while an event is being attached to it. The team is
+ * re-read under that lock: other orgs' or deleted teams are 404.
+ */
+async function lockOrgAndCheckTeam(tx: Tx, orgId: string, teamId: string | null): Promise<void> {
+  await tx.query('SELECT id FROM orgs WHERE id = $1 FOR KEY SHARE', [orgId]);
+  if (teamId !== null) await getTeam(tx, orgId, teamId);
+}
+
+export async function createEvent(
+  pool: Pool,
+  orgId: string,
+  f: EventFields,
+  team: { id: string | null; authorize: () => void },
+): Promise<EventRow> {
   const { startsAt, endsAt } = toInstants(f);
-  const { rows } = await pool.query<EventRow>(
-    `INSERT INTO events AS e (id, org_id, title, description, timezone, starts_at_local, ends_at_local,
-                              starts_at, ends_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING ${COLS}`,
-    [newId(), orgId, f.title, f.description, f.timezone, f.starts_at_local, f.ends_at_local, startsAt, endsAt],
-  );
-  return rows[0] as EventRow;
+  return withTx(pool, async (tx) => {
+    await lockOrgAndCheckTeam(tx, orgId, team.id);
+    team.authorize();
+    const { rows } = await tx.query<EventRow>(
+      `INSERT INTO events AS e (id, org_id, team_id, title, description, timezone, starts_at_local, ends_at_local,
+                                starts_at, ends_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING ${COLS}`,
+      [newId(), orgId, team.id, f.title, f.description, f.timezone, f.starts_at_local, f.ends_at_local,
+        startsAt, endsAt],
+    );
+    return rows[0] as EventRow;
+  });
 }
 
 export async function getEvent(db: Pool | Tx, eventId: string, lock: '' | 'FOR UPDATE' | 'FOR SHARE' = '') {
@@ -52,11 +74,11 @@ export async function getEvent(db: Pool | Tx, eventId: string, lock: '' | 'FOR U
   return rows[0];
 }
 
-/** E7: every status. Fetches limit + 1. */
-export async function listOrgEvents(pool: Pool, orgId: string, limit: number, after: Cursor | null) {
+/** E7, AD10: every status, only events the caller can see. Fetches limit + 1. */
+export async function listOrgEvents(pool: Pool, a: Access, limit: number, after: Cursor | null) {
   const { rows } = await pool.query<EventRow>(
-    `SELECT ${COLS} FROM events e WHERE e.org_id = $1 AND ${KEYSET}`,
-    [orgId, ...keyset(after, limit)],
+    `SELECT ${COLS} FROM events e WHERE e.org_id = $1 AND ${eventVisibleSql('e', '$5')} AND ${KEYSET}`,
+    [a.orgId, ...keyset(after, limit), visibleTeamsParam(a)],
   );
   return rows;
 }
@@ -77,18 +99,27 @@ export async function listPublishedEvents(pool: Pool, slug: string | null, limit
  * E8, E10: merge under the row lock so concurrent patches cannot mix stale
  * times. Merged values are validated (400) before the cancelled check (409).
  */
-export async function updateEvent(pool: Pool, eventId: string, patch: Partial<EventFields>): Promise<EventRow> {
+export async function updateEvent(
+  pool: Pool,
+  orgId: string,
+  eventId: string,
+  patch: Partial<EventFields>,
+  move?: { to: string | null; authorize: (from: string | null, to: string | null) => void },
+): Promise<EventRow> {
   return withTx(pool, async (tx) => {
+    await lockOrgAndCheckTeam(tx, orgId, move?.to ?? null);
     const current = await getEvent(tx, eventId, 'FOR UPDATE');
+    const teamId = move ? move.to : current.team_id;
+    if (move) move.authorize(current.team_id, move.to);
     const next: EventFields = { ...current, ...patch };
     const { startsAt, endsAt } = toInstants(next);
     assertNotCancelled(current.status);
     const { rows } = await tx.query<EventRow>(
       `UPDATE events e SET title = $2, description = $3, timezone = $4, starts_at_local = $5,
-              ends_at_local = $6, starts_at = $7, ends_at = $8
+              ends_at_local = $6, starts_at = $7, ends_at = $8, team_id = $9
         WHERE e.id = $1 RETURNING ${COLS}`,
       [eventId, next.title, next.description, next.timezone, next.starts_at_local, next.ends_at_local,
-        startsAt, endsAt],
+        startsAt, endsAt, teamId],
     );
     return rows[0] as EventRow;
   });

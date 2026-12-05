@@ -9,7 +9,7 @@ let app: FastifyInstance;
 const call = caller(() => app);
 const EVENT_KEYS = [
   'cover_url', 'created_at', 'description', 'ends_at', 'ends_at_local', 'id', 'org_id',
-  'starts_at', 'starts_at_local', 'status', 'timezone', 'title',
+  'starts_at', 'starts_at_local', 'status', 'team_id', 'timezone', 'title',
 ];
 
 beforeAll(async () => {
@@ -41,6 +41,7 @@ describe('E1 create event', () => {
       expect(event).toMatchObject({
         ...EVENT_BODY,
         org_id: t.orgId,
+        team_id: null,
         status: 'draft',
         cover_url: null,
         starts_at: '2027-06-10T23:00:00.000Z',

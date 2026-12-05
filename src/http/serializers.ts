@@ -39,6 +39,7 @@ export function serializeMember(m: {
 export interface EventShape {
   id: string;
   org_id: string;
+  team_id: string | null;
   title: string;
   description: string;
   timezone: string;
@@ -56,6 +57,7 @@ export function serializeEvent(e: EventShape) {
   return {
     id: e.id,
     org_id: e.org_id,
+    team_id: e.team_id,
     title: e.title,
     description: e.description,
     timezone: e.timezone,
@@ -153,6 +155,17 @@ export function serializeTicket(t: TicketShape) {
     code: t.code,
     status: t.status,
     checked_in_at: isoOrNull(t.checked_in_at),
+    created_at: t.created_at.toISOString(),
+  };
+}
+
+/** Addendum A: team object. */
+export function serializeTeam(t: { id: string; org_id: string; name: string; parent_team_id: string | null; created_at: Date }) {
+  return {
+    id: t.id,
+    org_id: t.org_id,
+    name: t.name,
+    parent_team_id: t.parent_team_id,
     created_at: t.created_at.toISOString(),
   };
 }

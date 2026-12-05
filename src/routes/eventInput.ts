@@ -6,7 +6,7 @@ import { canonicalZone, isIanaZone, parseUtcTimestamp } from '../time.js';
 
 type Body = Record<string, unknown>;
 
-export const EVENT_KEYS = ['title', 'description', 'timezone', 'starts_at_local', 'ends_at_local'] as const;
+export const EVENT_KEYS = ['title', 'description', 'timezone', 'starts_at_local', 'ends_at_local', 'team_id'] as const;
 export const TICKET_TYPE_KEYS = [
   'name', 'price_cents', 'quantity', 'max_per_order', 'sales_start', 'sales_end',
 ] as const;
@@ -82,4 +82,12 @@ export function ticketTypeCreate(body: Body): TicketTypeFields {
     sales_start: ticketTypeReaders.sales_start(body),
     sales_end: ticketTypeReaders.sales_end(body),
   };
+}
+
+/** AD6: team_id is a string id or null; undefined means "not sent". Other-org ids are 404 later. */
+export function readTeamId(body: Body): string | null | undefined {
+  const v = body.team_id;
+  if (v === undefined || v === null) return v;
+  if (typeof v !== 'string' || v.length > 64) throw new AppError('validation_error', 'team_id must be a string or null');
+  return v;
 }

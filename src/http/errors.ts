@@ -3,6 +3,8 @@ import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from
 /** Exact status/code registry (SPEC-NOTES §4). 500/503 are server-side only (D32). */
 export const ERROR_STATUS = {
   validation_error: 400,
+  team_too_deep: 400,
+  team_cycle: 400,
   invalid_local_time: 400,
   invalid_card: 400,
   max_per_order_exceeded: 400,
@@ -28,6 +30,7 @@ export const ERROR_STATUS = {
   already_on_waitlist: 409,
   already_checked_in: 409,
   ticket_void: 409,
+  team_not_empty: 409,
   payload_too_large: 413,
   rate_limited: 429,
   internal_error: 500,

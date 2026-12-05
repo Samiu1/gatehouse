@@ -177,5 +177,10 @@ export function changeRole(pool: Pool, orgId: string, callerId: string, targetId
 export function removeMember(pool: Pool, orgId: string, callerId: string, targetId: string) {
   return underOrgLock(pool, orgId, callerId, targetId, () => true, async (tx) => {
     await tx.query('DELETE FROM memberships WHERE org_id = $1 AND user_id = $2', [orgId, targetId]);
+    // AD7: leaving the org removes every team membership in it.
+    await tx.query(
+      'DELETE FROM team_memberships WHERE user_id = $2 AND team_id IN (SELECT id FROM teams WHERE org_id = $1)',
+      [orgId, targetId],
+    );
   });
 }

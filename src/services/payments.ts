@@ -2,6 +2,7 @@ import { withTx, type Pool, type Tx } from '../db/pool.js';
 import { AppError } from '../http/errors.js';
 import type { AuthUser } from '../http/auth.js';
 import { isId, newId } from '../ids.js';
+import { canSeeEvent, findAccess } from './access.js';
 import { attachItems, findOrder, orderTickets, type OrderRow } from './orderQueries.js';
 import { issueTickets } from './orders.js';
 
@@ -13,8 +14,8 @@ const notFound = () => new AppError('not_found', 'Not found');
 const badState = () => new AppError('invalid_order_state', 'Order is not pending');
 
 /**
- * V1, V2: the buyer may act; an owner or staff member of the event's org may
- * only look (403 on pay or cancel); anyone else gets 404.
+ * V1, V2: the buyer may act; an owner or staff member of the event's org who
+ * can see the event may only look (403 on pay or cancel); anyone else gets 404.
  */
 export async function loadOrderFor(
   db: Pool,
@@ -25,11 +26,13 @@ export async function loadOrderFor(
   const order = isId(orderId) ? await findOrder(db, orderId) : null;
   if (!order) throw notFound();
   if (order.user_id === userId) return order;
-  const { rowCount } = await db.query('SELECT 1 FROM memberships WHERE org_id = $1 AND user_id = $2', [
-    order.org_id,
-    userId,
+  // AD9: org members who cannot see the event get 404, exactly like outsiders.
+  const a = await findAccess(db, order.org_id, userId);
+  if (!a) throw notFound();
+  const { rows } = await db.query<{ team_id: string | null }>('SELECT team_id FROM events WHERE id = $1', [
+    order.event_id,
   ]);
-  if (!rowCount) throw notFound();
+  if (!canSeeEvent(a, rows[0]?.team_id ?? null)) throw notFound();
   if (action === 'act') throw new AppError('forbidden', 'Only the buyer can do this');
   return order;
 }

@@ -298,6 +298,7 @@ Order status shown as `expired` whenever `status = 'pending' AND expires_at <= n
 - **Summary:** one `SUM ... FILTER` query over the covering index. Never sum in JS.
 - **Zero-price:** comp and free tickets are voided, free orders become refunded, no zero ledger entries.
 
+- **Addendum A:** AD9 (refund route 404 for events the caller can't see), AD10 (ledger list and summary filtered), AD11 (leads refund and view the ledger for events they lead; non-lead staff 403). Event cancel (X3) also uses AD9.
 ---
 
 ## Phase 6: Waitlist
@@ -316,6 +317,7 @@ Order status shown as `expired` whenever `status = 'pending' AND expires_at <= n
 - On join: lock the ticket type, expire overdue holds first, then check remaining.
 - Promoted orders skip max_per_order and the idempotency key.
 
+- **Addendum A:** none for the attendee-facing waitlist routes (public and buyer routes are unaffected). Promotion must not depend on the caller's teams.
 ---
 
 ## Phase 7: Check-in, attendees, CSV export
@@ -335,6 +337,7 @@ Order status shown as `expired` whenever `status = 'pending' AND expires_at <= n
 - **Wildcards:** `q.replace(/[\\%_]/g, '\\$&')`, then `ILIKE '%' || $1 || '%' ESCAPE '\'` on name or email.
 - **CSV injection:** if a cell starts with `=`, `+`, `-`, `@` (after leading spaces) or with tab, CR or LF, prefix `'`. Quote fields per RFC 4180 (double `"`).
 
+- **Addendum A:** AD9 (check-in, attendees and CSV export 404 for events the caller can't see), AD10 (attendee list and CSV export filtered).
 ---
 
 ## Phase 8: Webhooks (fully secure or removed at 5:45)
@@ -356,6 +359,7 @@ Order status shown as `expired` whenever `status = 'pending' AND expires_at <= n
 - **DNS pinning:** deliver through an undici Agent whose `connect.lookup` returns the already-checked IP.
 - **Codes:** serialize payloads through `stripTicketCodes`. Test that no code appears in any payload.
 
+- **Addendum A:** AD12 (created_by and scope fixed at creation; lead webhooks fire only for events the creator leads at fire time; leads see and delete only their own webhooks and deliveries, others 404), AD8 (leadsEvent at fire time).
 ---
 
 ## Phase 9: Cover images (spare time)
@@ -369,6 +373,7 @@ Order status shown as `expired` whenever `status = 'pending' AND expires_at <= n
 
 GOTCHA: test an SVG renamed `.png` with `Content-Type: image/png` -> 400.
 
+- **Addendum A:** AD9 (cover upload 404 for events the caller can't see; public cover GET unaffected).
 ---
 
 ## Phase 10: CSV import (spare time, cut first)
@@ -384,6 +389,7 @@ GOTCHA: test an SVG renamed `.png` with `Content-Type: image/png` -> 400.
 
 GOTCHA: same locking as orders (ticket types by id, expire holds first) in one transaction. Store names verbatim; sanitize only on export.
 
+- **Addendum A:** AD9 (CSV import 404 for events the caller can't see).
 ---
 
 ## Phase 11: Verify and ship
@@ -419,6 +425,33 @@ Security (25 pts):
 - [ ] No password, token, secret, full card or ticket code in logs or webhook payloads
 - [ ] Revoked token -> 401; 12th login after 11 failures -> 429
 
+- **Addendum A:** add the team access, tree constraint and concurrent-move checks to the must-pass list.
+---
+
+## Addendum A: Teams
+
+Source: Addendum A text (Dec 5, 2026), received in the session; the committed SPEC.md has only a separator where it was meant to go. Scope: built phases (0 to 4) plus the teams core. Unbuilt phases carry an "Addendum A" note under their GOTCHAS.
+
+| ID | Requirement | Status |
+|---|---|---|
+| AD1 | `teams` (id, org_id, name, parent_team_id, created_at) and `team_memberships` (team_id, user_id, role lead or member, PK(team_id, user_id)); `events.team_id`. Forward-only migration. | Done |
+| AD2 | `POST/GET/PATCH/DELETE /api/orgs/{orgId}/teams` with the "Managing teams" permissions: root teams owner-only, child teams by owner or a lead of the parent or any ancestor; PATCH and DELETE owner-only; GET any member. | Done |
+| AD3 | `GET/POST/DELETE .../teams/{teamId}/members` (`user_id`, `role` lead or member; `201 {team_id, user, role}`). Target must be an org member (404). Leads manage their subtree but can only add users already in a team of that subtree; a user's first team and last team are owner-only (403 for leads, including self-removal). 409 already_member; removing a non-member 404. | Done |
+| AD4 | Tree constraints: team_cycle (400, checked first), team_too_deep (400, max 5 levels including the moved subtree), team_not_empty (409: child teams or events in any status). | Done |
+| AD5 | Lock the org row FOR UPDATE on every team create, move, delete and team-membership change. | Done |
+| AD6 | `events.team_id` on create and PATCH, on every event object. Other-org team 404. Staff in teams may only set a team they cover (else 403). Changing team_id: owner, or lead of the current AND the new team; leads cannot move to null; anyone else who can see the event 403. | Done |
+| AD7 | Removing a user from the org removes all their team memberships. | Done |
+| AD8 | `src/services/access.ts`: isOwner, coveredTeamIds (teams the user belongs to plus descendants, recursive CTE), canSeeEvent, leadsEvent, and a SQL fragment for event lists. Owner: everything. Staff in no team: everything. Staff in teams: team_id IS NULL OR team_id in the covered set. leadsEvent is false for team_id NULL. | Done |
+| AD9 | Every route that takes an event or something inside it returns 404 when the caller can't see the event (orders, pay and cancel by staff, tickets, check-in, attendees, CSV, covers). Buyers and public routes unaffected. | Done for built routes (events, ticket types, orders, pay, cancel); check-in, attendees, CSV, covers come with Phases 7, 9, 10 |
+| AD10 | Lists filtered by the same rule: org events, org orders, attendees, CSV export, ledger. | Done for org events and org orders; attendees, CSV export, ledger come with Phases 5, 7 |
+| AD11 | Leads may refund and view the ledger (entries and summary limited to events they lead) for events they lead; staff who don't lead the event still get 403. | Todo (Phase 5 not built) |
+| AD12 | Webhooks: created_by and scope (owner or lead) fixed at creation; owner webhooks get everything; lead webhooks only get events the creator leads at fire time; leads list, delete and see deliveries only for their own webhooks (others 404). | Todo (Phase 8 not built) |
+
+**GOTCHAS**
+- **Precedence on team member add:** caller org member (404), team in org (404), target org member (404), then permission (403), then body (400), then already_member (409).
+- **Concurrency:** team create, move, delete and membership changes lock the org row FOR UPDATE; event create and PATCH take it FOR KEY SHARE, so a team cannot be deleted while an event is being attached to it.
+- **One rule:** all event visibility goes through access.ts; no inline team checks in routes.
+
 ---
 
 ## Addendum playbook
@@ -429,11 +462,13 @@ When an addendum drops: log it below, then `/hk-change <text>`. The agent must: 
 
 | ID | Time (ET) | Summary | Affected | Status |
 |---|---|---|---|---|
+| A | 13:05 | Teams: nested teams, team-scoped event visibility, lead powers | schema (teams, team_memberships, events.team_id), errors, event serializer, every org event/order route, member removal | Built for phases 0-4 (AD1-AD10); AD11, AD12 wait for Phases 5, 8 |
 
 ### Change log
 
 | Time (ET) | Change | IDs |
 |---|---|---|
+| 13:12 | Addendum A (teams) built for existing phases: migration 003 (teams, team_memberships, events.team_id), access.ts as the single visibility rule, team and team-member routes, tree constraints under the org lock, event team_id rules, org-removal cleanup, hidden events 404 on event, ticket-type and order routes, org event and order lists filtered. D51-D57. Unbuilt phases annotated | AD1-AD10 |
 | 12:59 | hk-reviewer fixes: HIGH oversell at the expiry deadline fixed (pay and cancel share-lock ticket types before the order and read the clock after the locks, D50); missing card_number is invalid_card; ARCHITECTURE.md now names the real modules (consumedSql, expiry sweeper, lazy release). Note: remaining(), expireOverdue() and releaseInventoryAndPromoteWaitlist() named in this file's section 2 and Phase 4 GOTCHAS do not exist; release is lazy via consumedSql | P1, P2, X1, X2 |
 | 12:51 | Pay, cancel, expiry sweeper (1 s, SKIP LOCKED) and order views landed. Pay and cancel lock event (KEY SHARE) then order; an overdue order is marked expired and committed before the 409. Card rules in D48. Waitlist promotion on release and order.paid webhooks still to come | P1-P5, X1-X2, V1-V3 |
 | 12:46 | hk-reviewer fixes (D47): reused key with an invalid body is 400 before 409; replays survive event cancellation; clock read after locks (statement_timestamp) for sales window, holds and expires_at; ticket types matched by id and locked in byte order. Note: idempotency_keys.response_body is TEXT since migration 002; holds expire lazily via the inventory equation (no expireOverdue yet); idempotency key row is taken before the event lock | O5, O6, O8, I2, I3 |

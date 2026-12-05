@@ -11,6 +11,7 @@ import { orderListRoutes } from './routes/orderLists.js';
 import { orderRoutes } from './routes/orders.js';
 import { orgRoutes } from './routes/orgs.js';
 import { publicRoutes } from './routes/public.js';
+import { teamRoutes } from './routes/teams.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -63,5 +64,6 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   await app.register(publicRoutes, { prefix: '/api' });
   await app.register(orderRoutes, { prefix: '/api' });
   await app.register(orderListRoutes, { prefix: '/api' });
+  await app.register(teamRoutes, { prefix: '/api' });
   return app;
 }

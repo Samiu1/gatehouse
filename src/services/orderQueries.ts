@@ -1,6 +1,7 @@
 import type { Pool, Tx } from '../db/pool.js';
 import type { Cursor } from '../http/pagination.js';
 import type { OrderShape, TicketShape } from '../http/serializers.js';
+import { eventVisibleSql, visibleTeamsParam, type Access } from './access.js';
 
 export type OrderRow = Omit<OrderShape, 'items'> & { org_id: string; seq: number };
 export type TicketRow = TicketShape & { seq: number };
@@ -37,17 +38,21 @@ export async function orderTickets(db: Pool | Tx, orderId: string): Promise<Tick
   return rows;
 }
 
-/** V3: one keyset page of orders filtered by user or org. Fetches limit + 1. */
-export async function listOrders(
-  db: Pool,
-  by: { column: 'user_id' | 'org_id'; value: string },
-  limit: number,
-  after: Cursor | null,
-) {
-  // by.column is one of two fixed names chosen in code, never client input.
+/** V3: one keyset page of the caller's own orders. Teams never apply to buyers. Fetches limit + 1. */
+export async function listUserOrders(db: Pool, userId: string, limit: number, after: Cursor | null) {
   const { rows } = await db.query<OrderRow>(
-    `SELECT ${ORDER_COLS} FROM orders o WHERE o.${by.column} = $1 AND ${KEYSET('o')}`,
-    [by.value, ...keyset(after, limit)],
+    `SELECT ${ORDER_COLS} FROM orders o WHERE o.user_id = $1 AND ${KEYSET('o')}`,
+    [userId, ...keyset(after, limit)],
+  );
+  return attachItems(db, rows);
+}
+
+/** V3, AD10: one keyset page of an org's orders, only for events the caller can see. Fetches limit + 1. */
+export async function listOrgOrders(db: Pool, a: Access, limit: number, after: Cursor | null) {
+  const { rows } = await db.query<OrderRow>(
+    `SELECT ${ORDER_COLS} FROM orders o JOIN events e ON e.id = o.event_id
+      WHERE o.org_id = $1 AND ${eventVisibleSql('e', '$5')} AND ${KEYSET('o')}`,
+    [a.orgId, ...keyset(after, limit), visibleTeamsParam(a)],
   );
   return attachItems(db, rows);
 }

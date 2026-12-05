@@ -36,6 +36,8 @@ flowchart LR
 | `src/services/inventory.ts` | `consumedSql()`: the inventory equation, written once and used by every stock read |
 | `src/services/orders.ts`, `payments.ts`, `orderQueries.ts` | Order creation, pay and cancel under the lock order; order and ticket reads |
 | `src/workers/expiry.ts` | Sweeper: every 1 s marks overdue pending orders `expired` (`SKIP LOCKED`) |
+| `src/services/access.ts` | Addendum A: the one rule for who sees and leads which events (owner, staff in no team, staff in teams via a recursive CTE over the team tree) |
+| `src/services/teams.ts` | Team tree and team memberships; every change locks the org row |
 | `src/services/idempotency.ts` | Insert-first replay engine |
 | `src/services/webhooks.ts` | Outbox writer, SSRF checks, pinned delivery |
 | `tests/` | `helpers`, `integration`, `concurrency` |
