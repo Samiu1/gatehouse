@@ -201,6 +201,15 @@ describe('CI4 row errors', () => {
     expect((await tickets()).map((r) => r.holder_email)).toEqual(['ok1@x.test', 'ok3@x.test']);
   });
 
+  it('CI4: a row with broken quoting is a row error, not a file error; other rows still import', async () => {
+    const s = await setup();
+    const res = await s.upload(s.owner, 'email,name,ticket_type\na@x.test,"A"b,GA\nb@x.test,B,GA\n');
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json().imported).toBe(1);
+    expect(res.json().errors).toEqual([{ row: 1, reason: expect.stringMatching(/quot/i) }]);
+    expect((await tickets()).map((r) => r.holder_email)).toEqual(['b@x.test']);
+  });
+
   it('CI4: a header with no data rows imports nothing', async () => {
     const s = await setup();
     expect((await s.upload(s.owner, 'email,name,ticket_type\n')).json()).toEqual({ imported: 0, errors: [] });
@@ -218,6 +227,25 @@ describe('CI5 inventory', () => {
     const ok = await s.upload(s.owner, rows.slice(0, 4).join('\n'));
     expect(ok.json()).toEqual({ imported: 3, errors: [] });
     expect((await s.upload(s.owner, 'email,name,ticket_type\ne@x.test,E,VIP')).statusCode).toBe(409);
+  });
+
+  it('CI5: people still on the waitlist count against remaining, as in the public remaining', async () => {
+    const s = await setup(1);
+    const buyer = await seedUser();
+    const order = await app.inject({
+      method: 'POST', url: `/api/events/${s.event.id}/orders`,
+      headers: { ...bearer(buyer), 'content-type': 'application/json', 'idempotency-key': 'sold' },
+      payload: JSON.stringify({ items: [{ ticket_type_id: s.tts[0]!.id, quantity: 1 }] }),
+    });
+    expect(order.statusCode).toBe(201);
+    const waiter = await seedUser();
+    expect((await call('POST', `/api/events/${s.event.id}/ticket-types/${s.tts[0]!.id}/waitlist`, waiter)).statusCode).toBe(201);
+    // The hold lapses while the event is no longer on sale, so nobody is promoted and the unit is owed to the waiter.
+    await testPool().query(`UPDATE orders SET expires_at = now() - interval '1 second'`);
+    await testPool().query(`UPDATE events SET starts_at = now() - interval '1 hour' WHERE id = $1`, [s.event.id]);
+    const res = await s.upload(s.owner, 'email,name,ticket_type\na@x.test,A,GA');
+    expect(res.statusCode, res.body).toBe(409);
+    expect(res.json().error.code).toBe('sold_out');
   });
 
   it('CI5: live pending holds count against remaining', async () => {

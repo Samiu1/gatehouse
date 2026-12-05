@@ -468,6 +468,7 @@ When an addendum drops: log it below, then `/hk-change <text>`. The agent must: 
 
 | Time (ET) | Change | IDs |
 |---|---|---|
+| 15:07 | Phase 10 review fixes: text after a closing quote is now a row error (only an unclosed quote fails the file); import stock subtracts people still on the waitlist, matching public `remaining`; root README.md added (run, env, API table, tests). D90 | CI4, CI5, N4 |
 | 14:59 | Phase 10: CSV import (`POST .../attendees/import`, multipart `file`) issuing comp tickets in one transaction with order-creation lock order; header any order/case, BOM stripped, UTF-8 only, row errors by data row, whole-file 409 sold_out, 413 over 1 MiB or 1,000 rows. Added @fastify/multipart (scoped to this route). D89 | CI1-CI6, AD9 |
 | 14:52 | Phase 8 re-review fixes: compose env values are `${VAR:-default}` so graders can override ORDER_HOLD_SECONDS, WEBHOOK_RETRY_BASE_SECONDS and WEBHOOK_ALLOWED_HOSTS; WEBHOOK_RETRY_BASE_SECONDS accepts 0 and fractions; delivery closes the connection as soon as the status arrives. D88 | C4, H6 |
 | 14:43 | Phase 8 review fixes: delivery runs as a fair pool (64 in flight, 4 per org) so one org's slow receivers cannot stall others; fireWebhooks key-shares webhook rows so a concurrent DELETE cannot fail a payment with 500; DNS for SSRF checks uses c-ares with a 3 s deadline instead of the libuv thread pool. D85-D87 | H5, H7, H9 |

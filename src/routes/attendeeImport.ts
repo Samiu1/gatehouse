@@ -54,9 +54,9 @@ export async function attendeeImportRoutes(app: FastifyInstance): Promise<void> 
   app.post<{ Params: EventParams }>('/orgs/:orgId/events/:eventId/attendees/import', async (req) => {
     const access = await loadAccess(app.pool, req.params.orgId, requireUser(req).id);
     const event = await loadVisibleEvent(app.pool, access, req.params.eventId);
-    const records = parseCsv(decodeUtf8(await readFilePart(req)));
-    if (records === null) throw bad('The file is not valid CSV');
-    const file = readImportFile(records);
+    const parsed = parseCsv(decodeUtf8(await readFilePart(req)));
+    if (parsed === null) throw bad('The file is not valid CSV: a quoted field is never closed');
+    const file = readImportFile(parsed.records, parsed.malformed);
     return importAttendees(app.pool, event.id, file, app.config.orderHoldSeconds);
   });
 }

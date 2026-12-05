@@ -1,11 +1,14 @@
 /**
  * CI2: RFC 4180 parsing. Fields are separated by commas; records by CRLF, LF
  * or CR. A quoted field may hold commas, line breaks and doubled quotes.
- * Returns null when the text is malformed (an unclosed quote, or text after a
- * closing quote). A trailing line break does not start another record.
+ * Returns null only for an unclosed quote, which leaves record boundaries
+ * unknown. Text after a closing quote is kept as literal text and the record's
+ * index is put in `malformed`, so the caller can reject just that row (D90).
+ * A trailing line break does not start another record.
  */
-export function parseCsv(text: string): string[][] | null {
+export function parseCsv(text: string): { records: string[][]; malformed: Set<number> } | null {
   const records: string[][] = [];
+  const malformed = new Set<number>();
   let record: string[] = [];
   let field = '';
   let i = 0;
@@ -28,7 +31,7 @@ export function parseCsv(text: string): string[][] | null {
       field = close.value;
       i = close.next;
       const after = text[i];
-      if (after !== undefined && after !== ',' && after !== '\n' && after !== '\r') return null;
+      if (after !== undefined && after !== ',' && after !== '\n' && after !== '\r') malformed.add(records.length);
       atFieldStart = false;
       continue;
     }
@@ -41,7 +44,7 @@ export function parseCsv(text: string): string[][] | null {
     i++;
   }
   if (!atFieldStart || record.length > 0) endRecord();
-  return records;
+  return { records, malformed };
 }
 
 /** From just after an opening quote: the unescaped value and the index after the closing quote. */

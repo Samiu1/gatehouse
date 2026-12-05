@@ -15,6 +15,7 @@ const COLUMNS = ['email', 'name', 'ticket_type'] as const;
 export interface ImportRow {
   row: number;
   fields: string[];
+  malformed: boolean;
 }
 export interface ImportFile {
   index: Record<(typeof COLUMNS)[number], number>;
@@ -34,9 +35,10 @@ const isBlank = (r: string[]) => r.length === 1 && r[0] === '';
  * extra columns are ignored. Each required column must appear exactly once
  * (400). Blank lines are not data rows. More than 1,000 data rows is 413.
  */
-export function readImportFile(records: string[][]): ImportFile {
+export function readImportFile(records: string[][], malformed: Set<number> = new Set()): ImportFile {
   const header = records[0];
   if (!header || isBlank(header)) throw bad('A header row with email, name and ticket_type is required');
+  if (malformed.has(0)) throw bad('The header row is not valid CSV');
   const names = header.map((h) => h.trim().toLowerCase());
   const index = {} as ImportFile['index'];
   for (const col of COLUMNS) {
@@ -45,9 +47,10 @@ export function readImportFile(records: string[][]): ImportFile {
     index[col] = at;
   }
   const rows = records
+    .map((fields, at) => ({ fields, malformed: malformed.has(at) }))
     .slice(1)
-    .filter((r) => !isBlank(r))
-    .map((fields, i) => ({ row: i + 1, fields }));
+    .filter((r) => !isBlank(r.fields))
+    .map((r, i) => ({ row: i + 1, ...r }));
   if (rows.length > IMPORT_MAX_ROWS) {
     throw new AppError('payload_too_large', `At most ${IMPORT_MAX_ROWS} data rows are allowed`);
   }
@@ -57,7 +60,8 @@ export function readImportFile(records: string[][]): ImportFile {
 type Checked = { email: string; name: string; ticketTypeId: string } | { reason: string };
 
 /** CI4: the first problem found in a row, or the ticket it would issue. Names are kept verbatim (trimmed). */
-function checkRow(file: ImportFile, fields: string[], types: Map<string, string[]>): Checked {
+function checkRow(file: ImportFile, { fields, malformed }: ImportRow, types: Map<string, string[]>): Checked {
+  if (malformed) return { reason: 'a quoted field has text after its closing quote' };
   if (fields.length !== file.width) return { reason: `expected ${file.width} columns, found ${fields.length}` };
   if (fields.some((f) => f.includes('\u0000'))) return { reason: 'contains a NUL character' };
   const email = (fields[file.index.email] as string).trim();
@@ -97,7 +101,7 @@ export async function importAttendees(
     const errors: RowError[] = [];
     const valid: { email: string; name: string; ticketTypeId: string }[] = [];
     for (const r of file.rows) {
-      const c = checkRow(file, r.fields, types);
+      const c = checkRow(file, r, types);
       if ('reason' in c) errors.push({ row: r.row, reason: c.reason });
       else valid.push(c);
     }
@@ -105,7 +109,10 @@ export async function importAttendees(
     for (const v of valid) need.set(v.ticketTypeId, (need.get(v.ticketTypeId) ?? 0) + 1);
     for (const id of need.keys()) await promoteWaitlist(tx, id, holdSeconds);
     const { rows: stock } = await tx.query<{ id: string; free: number }>(
-      `SELECT tt.id, (tt.quantity - ${consumedSql('tt.id')})::int AS free FROM ticket_types tt WHERE tt.id = ANY($1::text[])`,
+      // D74, D90: the public `remaining` — units still owed to people on the waitlist are not free.
+      `SELECT tt.id, (tt.quantity - ${consumedSql('tt.id')}
+                      - (SELECT count(*) FROM waitlist_entries w WHERE w.ticket_type_id = tt.id))::int AS free
+         FROM ticket_types tt WHERE tt.id = ANY($1::text[])`,
       [[...need.keys()]],
     );
     if (stock.some((s) => (need.get(s.id) ?? 0) > s.free)) throw new AppError('sold_out', 'Not enough tickets left');
