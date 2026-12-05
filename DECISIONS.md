@@ -1,0 +1,37 @@
+# Decisions
+
+Judgment calls where the spec is silent. The hidden tests only check behaviour the spec defines; these choices cover the rest.
+
+| # | Topic | Decision | Why |
+|---|---|---|---|
+| D1 | Stack | Node 20, TypeScript, Fastify, PostgreSQL 16 with plain SQL via `pg`. | Row locks and transactions make the concurrency rules simple to enforce. No ORM surprises. |
+| D2 | Error precedence implementation | Auth in `onRequest`. Resource and permission guards run before any body validation. JSON parse errors are deferred and raised as 400 after the guards. | Fastify validates bodies before handlers by default, which would break the 401, 404, 403, 400, 409 order. |
+| D3 | HTTP 415 | Unsupported Content-Type on JSON routes returns 400 `validation_error`. | 415 is not in the spec's status table. |
+| D4 | Empty JSON body | An empty body with `Content-Type: application/json` is treated as `{}`. | Bodyless POST routes must not fail. |
+| D5 | Body size | JSON bodies over 1 MB return 413 `payload_too_large`. | Protects against huge-string abuse. |
+| D6 | Field limits | Names and titles 1 to 200 chars, description 0 to 5,000, webhook URL up to 2,048, email up to 254 with a basic format check. Strings are trimmed. | Clear bounds; spec only bounds passwords and numbers. |
+| D7 | Password hashing | `crypto.scrypt` (N=16384, r=8, p=1), 16-byte random salt, `timingSafeEqual`. | Supports the full 10 to 1,024 range; bcrypt truncates at 72 bytes. |
+| D8 | Login rate limit | Failures stored in Postgres. When failures for the email in the last 60 s are more than 10, return 429 before checking the password. | Matches "more than 10"; survives restarts; safe under concurrency. |
+| D9 | Login enumeration | Unknown emails run scrypt against a dummy hash and return the same message. | Same message and similar timing either way. |
+| D10 | Tokens | 32 random bytes, stored as SHA-256 hashes, 24 h expiry, revoked on logout. | A database leak exposes no usable tokens. |
+| D11 | Slug casing | Uppercase slugs are rejected with 400, not lowercased. | Spec defines slugs as lowercase. |
+| D12 | Owner self-demotion | Allowed while another owner remains; otherwise 409 `last_owner`. | Keeps the one-owner invariant. |
+| D13 | Local time format | `YYYY-MM-DDTHH:mm` with optional `:ss`. Offsets and `Z` rejected. Returned exactly as sent. | Wall-clock input; echoing avoids format surprises. |
+| D14 | Sales window | `sales_start >= sales_end` returns 400. A `sales_end` after `starts_at` is accepted; sales still close at `starts_at`. | Spec says sales always close when the event starts. |
+| D15 | 409 order on orders | `sales_closed` is checked before `sold_out`. | A closed sale is the more fundamental reason. |
+| D16 | Editing published events | Allowed until cancelled. Tickets store the price paid, so refunds use it. | Ledger stays correct if prices change. |
+| D17 | Idempotency | Keys scoped per user and action. Body hash covers the event or order id and normalized lines (merged by ticket type, sorted). Failed requests roll back the key. Replays return the original status and body, even if the order changed since. | Matches the spec; concurrency-safe via a unique index. |
+| D18 | 402 precedence | Card format (400) first, then order state (409), then decline (402). | Only valid, pending, unexpired orders attempt a charge. |
+| D19 | Expiry | Lazy: any pending order past `expires_at` is treated and shown as expired. A sweeper every 1 to 2 s flips status and releases inventory. | Exact behaviour at the deadline without waiting for the sweeper. |
+| D20 | Ticket codes | 24 random bytes (192 bits). Shown on order views, `/api/me/tickets` and check-in. Not on the attendee list. Never in webhooks. | Limits code exposure. |
+| D21 | Holder name | Bought tickets use the buyer's name as `holder_name`. | Attendee search needs a name. |
+| D22 | Refund edge cases | Empty or duplicate `ticket_ids` return 400. Zero-amount refunds write no ledger entry. | Unambiguous requests; ledger entries stay positive. |
+| D23 | Refund object | `{id, order_id, ticket_ids, amount_cents, created_at}`. | Spec names the object but not its fields. |
+| D24 | Event cancellation | One refund ledger entry and one `order.refunded` per affected paid order. Comp and free tickets are voided with no ledger entry. The waitlist is cleared with no promotions. | Spec requires refunds and a cleared waitlist. |
+| D25 | Waitlist promotion | Only while the event is published and not started. Promoted orders skip `max_per_order` and idempotency. Free promotions create paid orders and fire both `waitlist.promoted` and `order.paid`. | Automatic promotion as specified, nothing after start. |
+| D26 | Webhook ids | One payload id per webhook per triggering action, reused on every retry. | Stable for receivers to deduplicate. |
+| D27 | Webhook SSRF | Every resolved address must be public unicast. Delivery connects to the already-checked IP. Allowed hosts skip only the address check. | Blocks private targets and DNS rebinding. |
+| D28 | Cover storage | Separate `event_covers` table with bytes and detected MIME. | Survives restarts; event queries never load image bytes. |
+| D29 | CSV import edge cases | Missing file or required headers returns 400. Cancelled event returns 409 `event_cancelled`. | Clear failure for malformed files. |
+| D30 | CSV export safety | Cells starting with `=`, `+`, `-`, `@`, tab, CR or LF get a leading `'`. All fields RFC 4180 quoted. | Prevents formula injection in Excel and Sheets. |
+| D31 | Pagination | Keyset on `(created_at, seq)`. Cursors are HMAC-signed and scoped to their endpoint and parent ids. | Stable order; forged or reused cursors return 400. |

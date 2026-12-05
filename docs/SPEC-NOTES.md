@@ -1,0 +1,436 @@
+# Gatehouse: Final Spec Sheet
+
+**Source of truth:** `SPEC.md` (official build spec) plus released addenda. If this sheet and SPEC.md disagree, SPEC.md wins: fix this sheet immediately.
+
+**Event window:** Sat Dec 5, 2026, 10:45 AM to 7:00 PM ET. Commits after 7:00 PM are ignored. First commit must be after 10:45 AM.
+
+**Submission:** public GitHub repo, link emailed to pierresarrailh@gmail.com with your name in the subject, before 7:00 PM. Repo root must contain `docker-compose.yml`, `README.md`, `HARNESS.md` (plus the harness files), `DECISIONS.md`.
+
+**How the agent uses this file**
+- Build phases in order, requirements in order inside each phase. `/hk-story <IDs>` per group, for example `/hk-story A1-A9`.
+- Every GOTCHA needs a test.
+- Every judgment call is already in `DECISIONS.md`. New ones get added there.
+- Update Status as you go: Todo, Done, Cut.
+
+---
+
+## 1. Scoring and strategy
+
+| Category | Pts | Scored on | Rule for us |
+|---|---|---|---|
+| Hidden tests | 40 | % of functional tests passed, addenda included | Exact contract: status codes, error codes, field names, Z dates, pagination |
+| Security | 25 | Starts at 25. Critical -8, high -4, medium -2, low -1 | A half-built insecure feature costs more than cutting it. Security breaks ties. |
+| Load correctness | 15 | Oversell, double pay, double check-in, ledger balance | Postgres row locks, one transaction per invariant |
+| Architecture and docs | 10 | Structure, own tests, README, HARNESS, DECISIONS | Thin routes, services, one serializer module, live DECISIONS.md |
+| Speed | 10 | Earlier final commit, only if 80%+ hidden tests pass | Not a goal. Correctness first. |
+
+### Timebox (adjust start to now)
+
+| Time (ET) | Work | Rule |
+|---|---|---|
+| Now to 12:15 | Phase 0: skeleton and contract | Don't move on until `/api/health` works from a fresh clone. Push. |
+| 12:15 to 1:15 | Phase 1 Auth, Phase 2 Orgs and members | |
+| 1:15 to 2:00 | Phase 3 Events and ticket types | |
+| 2:00 to 3:15 | Phase 4 Orders, idempotency, payments, expiry, with the release helper | Most important block |
+| 3:15 to 4:30 | Phase 5 Refunds, ledger, cancellation, Phase 6 Waitlist | |
+| 4:30 to 5:00 | Phase 7 Check-in, attendees, CSV export | |
+| 5:00 to 5:45 | Phase 8 Webhooks | If SSRF plus DNS pinning are not done and tested by 5:45, remove the webhook routes |
+| Spare time only | Phase 9 Covers, then Phase 10 CSV import | Cut if behind |
+| 5:45 to 6:30 | Phase 11: security and concurrency checklist, docs, clean boot | Feature freeze at 5:45 |
+| 6:30 | Final push, confirm public, email sent | |
+| When an addendum drops | `/hk-change` immediately | Never batch addenda |
+
+---
+
+## 2. Architecture
+
+**Stack:** Node 20, TypeScript, Fastify, PostgreSQL 16 (`pg` pool, plain SQL, no ORM), luxon, ipaddr.js, csv-parse, undici, @fastify/multipart, Vitest.
+
+```
+src/
+  config.ts          env only: PORT, DATABASE_URL, CURSOR_SECRET, ORDER_HOLD_SECONDS,
+                     WEBHOOK_RETRY_BASE_SECONDS, WEBHOOK_ALLOWED_HOSTS
+  db/pool.ts         pg.Pool + withTx(fn)
+  db/migrate.ts      forward-only runner for migrations/*.sql, tracked in schema_migrations
+  http/errors.ts     AppError + exact status/code registry
+  http/pagination.ts HMAC-signed keyset cursors, scoped per endpoint
+  http/auth.ts       onRequest bearer extraction + session lookup
+  http/guards.ts     401 -> 404 -> 403 loaders for the parent chain
+  http/validate.ts   validators called INSIDE handlers after guards
+  http/serializers.ts  the only place API and webhook JSON shapes are built
+  services/inventory.ts    remaining(), expireOverdue(), releaseInventoryAndPromoteWaitlist()
+  services/idempotency.ts  insert-first replay engine
+  services/webhooks.ts     outbox writer, SSRF checks, pinned delivery
+  routes/            thin route plugins per domain
+  workers/expiry.ts   sweeper every 1 to 2 s
+  workers/webhooks.ts outbox processor (FOR UPDATE SKIP LOCKED)
+migrations/001_init.sql, 002_addendum_*.sql
+tests/helpers, tests/integration, tests/concurrency
+```
+
+### Five invariants (never violate)
+
+1. **Error pipeline per route:** auth (401) -> resource, parent chain and tenant visibility (404) -> role or ownership (403) -> body, query, header validation (400, 413) -> state conflict (409) -> payment (402).
+2. **Parent-chain scoping:** every nested route checks the full chain in SQL (`tt.event_id = event.id AND event.org_id = org.id`). Any mismatch is 404, never 403.
+3. **Global lock order:** orgs -> events -> ticket_types (by id) -> orders (by id) -> tickets (by id) -> waitlist_entries.
+4. **Inventory equation:** `consumed(tt) = count(tickets of tt with status valid or checked_in) + sum(order_items.qty of tt where order.status = 'pending' AND order.expires_at > now())`. `remaining = max(0, quantity - consumed)`.
+5. **One release engine:** expiry, cancellation of an order, and refunds all call `releaseInventoryAndPromoteWaitlist(tx, ...)` in the same transaction. Event cancellation releases without promoting.
+
+---
+
+## 3. Schema and indexes
+
+IDs: `crypto.randomBytes(16).toString('base64url')` as TEXT. Every paginated table also has `seq BIGSERIAL` so keyset pagination is stable when timestamps tie.
+
+| Table | Key columns | Indexes |
+|---|---|---|
+| users | id, seq, email, email_lower, name, password_hash, created_at | UNIQUE(email_lower) |
+| sessions | token_hash PK, user_id, expires_at, revoked_at, created_at | (user_id) |
+| login_attempts | id, email_lower, created_at | (email_lower, created_at) |
+| orgs | id, seq, name, slug, created_at | UNIQUE(slug) |
+| memberships | PK(org_id, user_id), seq, role CHECK owner/staff, created_at | (org_id, created_at, seq), (user_id, created_at, seq) |
+| events | id, seq, org_id, title, description, timezone, starts_at_local, ends_at_local, starts_at, ends_at, status CHECK draft/published/cancelled, has_cover BOOL, created_at | (org_id, created_at, seq), partial (created_at, seq) WHERE status='published' |
+| event_covers | event_id PK FK, mime, bytes BYTEA, updated_at | Separate table: never select bytes in event queries |
+| ticket_types | id, seq, event_id, name, price_cents, quantity, max_per_order, sales_start, sales_end, created_at | (event_id, created_at, seq) |
+| orders | id, seq, org_id, event_id, user_id, total_cents, status, expires_at, card_last4, created_at | (org_id, created_at, seq), (user_id, created_at, seq), (event_id, status), partial (expires_at) WHERE status='pending' |
+| order_items | id, order_id, ticket_type_id, quantity, unit_price_cents | (order_id), (ticket_type_id, order_id) |
+| tickets | id, seq, event_id, order_id NULL, ticket_type_id, holder_email, holder_email_lower, holder_name, price_cents, code UNIQUE, status, checked_in_at, created_at | (event_id, created_at, seq), (order_id), (holder_email_lower, created_at, seq), partial (ticket_type_id) WHERE status IN ('valid','checked_in') |
+| waitlist_entries | id, seq, ticket_type_id, user_id, created_at, UNIQUE(ticket_type_id, user_id) | (ticket_type_id, created_at, seq) |
+| refunds | id, seq, org_id, order_id, ticket_ids TEXT[], amount_cents, created_at | (order_id) |
+| ledger_entries | id, seq, org_id, order_id, type CHECK payment/refund, amount_cents, created_at | (org_id, created_at, seq), (org_id, type) INCLUDE (amount_cents) |
+| idempotency_keys | PK(user_id, scope, key), request_hash, status_code, response_body JSONB, created_at | (created_at) |
+| webhooks | id, seq, org_id, url, events TEXT[], secret, created_at | (org_id, created_at, seq) |
+| webhook_events | id PK (payload id), webhook_id FK CASCADE, event_type, payload_json, status pending/delivered/failed, attempts, next_attempt_at, created_at | partial (next_attempt_at) WHERE status='pending' |
+| webhook_deliveries | id, seq, webhook_id, webhook_event_id, status_code NULL, created_at | (webhook_id, created_at, seq) |
+
+---
+
+## 4. Error matrix and response shapes
+
+Every non-2xx: `{"error":{"code":"<code>","message":"<detail>"}}`
+
+| Status | Codes (exact) |
+|---|---|
+| 400 | validation_error, invalid_local_time, invalid_card, max_per_order_exceeded, unsupported_media_type |
+| 401 | unauthenticated |
+| 402 | payment_declined |
+| 403 | forbidden |
+| 404 | not_found |
+| 409 | email_taken, slug_taken, already_member, last_owner, no_ticket_types, event_cancelled, quantity_below_sold, sold_out, sales_closed, idempotency_conflict, invalid_order_state, already_refunded, ticket_checked_in, not_sold_out, already_on_waitlist, already_checked_in, ticket_void |
+| 413 | payload_too_large |
+| 429 | rate_limited |
+
+Never return 415, 422 or 500 for client errors. Fastify 415 -> 400 validation_error. Fastify 413 -> 413 payload_too_large. Bad JSON -> deferred 400 validation_error (after 401, 404, 403).
+
+**Response shapes** (all built in serializers.ts, snake_case, timestamps via `toISOString()`):
+
+| Object | Fields |
+|---|---|
+| user | id, email, name, created_at |
+| org | id, name, slug, created_at (+ `role` in GET /api/orgs list) |
+| member | {user, role} |
+| event | id, org_id, title, description, timezone, starts_at_local, ends_at_local, starts_at, ends_at, status, cover_url, created_at |
+| ticket_type | id, event_id, name, price_cents, quantity, remaining, max_per_order, sales_start, sales_end, created_at |
+| order | id, user_id, event_id, items [{ticket_type_id, quantity, unit_price_cents}], total_cents, status, expires_at, card_last4, created_at |
+| ticket | id, order_id, event_id, ticket_type_id, holder_email, holder_name, code, status, checked_in_at, created_at |
+| refund | id, order_id, ticket_ids, amount_cents, created_at |
+| ledger entry | id, order_id, type, amount_cents, created_at |
+| webhook | id, url, events, created_at (secret only in the create response) |
+| delivery | id, webhook_event_id, event_type, status_code, created_at |
+
+Order status shown as `expired` whenever `status = 'pending' AND expires_at <= now()`, even before the sweeper runs.
+
+---
+
+## Phase 0: Runtime contract and skeleton (gate)
+
+| ID | Requirement | Status |
+|---|---|---|
+| C1 | `docker compose up` from root starts everything. No `.env`, no manual steps. Named Postgres volume survives `docker compose restart`. `down -v` then `up` resets cleanly. | Todo |
+| C2 | Port 8080. All routes under `/api`. | Todo |
+| C3 | `GET /api/health` returns `200 {"status":"ok"}` only after migrations finish and `SELECT 1` succeeds. Ready within 60 s. | Todo |
+| C4 | Compose sets `ORDER_HOLD_SECONDS=600`, `WEBHOOK_RETRY_BASE_SECONDS=2`, `WEBHOOK_ALLOWED_HOSTS=` (empty), DB vars, `CURSOR_SECRET`. No hardcoded credentials in code. | Todo |
+| C5 | Every non-2xx uses the error format with spec codes, including unknown routes (404), framework errors and crashes. | Todo |
+| C6 | Malformed JSON, wrong types, huge strings, unexpected fields never cause 500. Unexpected fields are ignored. JSON body limit 1 MB (413). | Todo |
+| C7 | Money in integer cents. Timestamps end in `Z` via `toISOString()`. | Todo |
+| C8 | Opaque random text IDs. Unknown or malformed path IDs return 404, never a cast error. | Todo |
+| C9 | Lists: `limit` default 50, over 100 clamped to 100, under 1 or non-integer is 400. Signed `cursor`; forged or other-endpoint cursor is 400. `{items, next_cursor}`, oldest first. | Todo |
+| C10 | Precedence 401 -> 404 -> 403 -> 400 -> 409. 402 after 409 on pay. 413 after 403 on uploads. | Todo |
+| C11 | Cross-tenant always 404. | Todo |
+| C12 | No secrets in logs or responses. Pino redact `req.headers.authorization`, `*.password`, `*.card_number`, `*.secret`, `*.token`. | Todo |
+
+**GOTCHAS**
+- **Empty JSON body:** override the `application/json` parser so an empty body returns `{}` (bodyless POSTs: publish, cancel, logout, waitlist, pay retries).
+- **Deferred parse errors:** the parser stores `req.bodyParseError` instead of throwing. Handlers throw 400 after guards run.
+- **Cursor:** `base64url(JSON{scope, created_at, seq}) + "." + HMAC_SHA256(CURSOR_SECRET)`. `scope` includes endpoint and parent ids (for example `org_orders:<orgId>`). Mismatch or bad HMAC is 400.
+- **Keyset:** `WHERE (created_at, seq) > ($1, $2) ORDER BY created_at, seq LIMIT limit + 1`. Never OFFSET.
+- **Uploads:** run 401, 404, 403 in `preHandler` before reading the multipart stream.
+
+---
+
+## Phase 1: Auth
+
+| ID | Requirement | Status |
+|---|---|---|
+| A1 | `POST /api/auth/register` (email, password, name) -> `201 {user, token}`. | Todo |
+| A2 | Password 10 to 1,024 chars, else 400. Stored with `crypto.scrypt` (N=16384, r=8, p=1, 16-byte salt, 64-byte key). | Todo |
+| A3 | Email unique case-insensitive via `email_lower`. Duplicate -> 409 email_taken. | Todo |
+| A4 | `POST /api/auth/login` -> `200 {user, token}`. Failure -> 401 unauthenticated, message always "Invalid email or password". | Todo |
+| A5 | When failed logins for that email in the last 60 s are **more than 10** (11 or more), return 429 rate_limited, even with the right password. Attempts 1 to 11 with a wrong password return 401. | Todo |
+| A6 | Token = `randomBytes(32)` base64url, stored SHA-256 hashed in sessions, 24 h expiry. `POST /api/auth/logout` -> 204, revokes that token only. | Todo |
+| A7 | `GET /api/me` -> `200 {user}`. | Todo |
+| A8 | `user` never includes password_hash or tokens. | Todo |
+| A9 | Missing, malformed, expired or revoked bearer -> 401 unauthenticated. | Todo |
+
+**GOTCHAS**
+- **Rate limit order:** validate body types (400), count failures in `login_attempts` for the last 60 s, return 429 if more than 10, only then verify the password. Insert a row on each failure.
+- **Enumeration:** unknown email still runs scrypt against a dummy hash. Same message, similar timing. `timingSafeEqual` for comparisons.
+- Test: two 80-character passwords that differ only at character 75 must not both work.
+
+---
+
+## Phase 2: Orgs and members
+
+| ID | Requirement | Status |
+|---|---|---|
+| M1 | `POST /api/orgs` (name, slug) -> `201 {org}`, creator becomes owner. | Todo |
+| M2 | Slug `^[a-z0-9-]{3,40}$` (uppercase -> 400). Duplicate -> 409 slug_taken. Name 1 to 200. | Todo |
+| M3 | `GET /api/orgs` -> paginated orgs the caller belongs to, each with `role`. | Todo |
+| M4 | `GET /api/orgs/{orgId}` (member) -> `200 {org}`. Non-member -> 404. | Todo |
+| M5 | `GET /api/orgs/{orgId}/members` (member) -> paginated `{user, role}`. | Todo |
+| M6 | `POST .../members` (owner) with email, role -> `201 {user, role}`. No such user -> 404. Already member -> 409 already_member. Bad role -> 400. | Todo |
+| M7 | `PATCH .../members/{userId}` (owner) with role -> `200 {user, role}`. Not a member -> 404. | Todo |
+| M8 | `DELETE .../members/{userId}` (owner) -> 204. Not a member -> 404. | Todo |
+| M9 | At least one owner always. Last owner removed or demoted -> 409 last_owner, including concurrent mutual demotion. | Todo |
+| M10 | Staff on owner-only routes -> 403. Non-member on any org route -> 404. | Todo |
+
+**GOTCHAS**
+- **Mutual demotion:** every member PATCH or DELETE starts with `SELECT id FROM orgs WHERE id=$1 FOR UPDATE`, then counts owners.
+- **404 before 403 on PATCH/DELETE:** caller is a member (else 404) -> target is a member (else 404) -> caller is owner (else 403) -> body (400) -> last_owner (409).
+
+---
+
+## Phase 3: Events and ticket types
+
+| ID | Requirement | Status |
+|---|---|---|
+| E1 | `POST /api/orgs/{orgId}/events` (owner, staff) with title, description, timezone, starts_at_local, ends_at_local -> `201 {event}`, status draft. Title 1 to 200, description 0 to 5,000. | Todo |
+| E2 | Timezone valid IANA (`IANAZone.isValidZone`), else 400 validation_error. | Todo |
+| E3 | Local format `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$`, no offset. Returned exactly as sent. Response also has UTC `starts_at`, `ends_at`. | Todo |
+| E4 | DST gap (for example `2027-03-14T02:30` in America/Toronto) -> 400 invalid_local_time. | Todo |
+| E5 | DST overlap (`2027-11-07T01:30` in America/Toronto) -> earlier occurrence, `2027-11-07T05:30:00.000Z`. | Todo |
+| E6 | ends_at after starts_at, else 400. | Todo |
+| E7 | `GET .../events` (member) -> paginated, all statuses. `GET .../events/{eventId}` -> `200 {event, ticket_types}`. | Todo |
+| E8 | PATCH changes only sent fields. Re-validate time zone and times on merged values. | Todo |
+| E9 | Publish (owner, staff): no ticket types -> 409 no_ticket_types. Already published -> 200 no-op. | Todo |
+| E10 | Edit, publish, cancel, or ticket type add/edit on a cancelled event -> 409 event_cancelled. | Todo |
+| E11 | `GET /api/events` (public) -> published only. `?org={slug}` filters; unknown slug -> empty list. | Todo |
+| E12 | `GET /api/events/{eventId}` (public) -> published only, else 404. | Todo |
+| T1 | `POST .../ticket-types` (owner, staff) -> `201 {ticket_type}`. Name 1 to 200. | Todo |
+| T2 | Strict integers: price_cents 0 to 100,000,000; quantity 1 to 1,000,000; max_per_order 1 to 1,000, default 10. Floats and numeric strings -> 400. | Todo |
+| T3 | sales_start, sales_end optional UTC timestamps. sales_start >= sales_end -> 400. Sales always close at starts_at. | Todo |
+| T4 | `remaining` from the inventory equation. | Todo |
+| T5 | Lowering quantity below consumed -> 409 quantity_below_sold. | Todo |
+| T6 | No event delete route. | Todo |
+
+**GOTCHAS**
+- **DST:** `DateTime.fromISO(local, {zone})`. If any of year, month, day, hour, minute, second differ from the input, the time didn't exist -> 400 invalid_local_time. Test both Toronto dates above.
+- **400 before 409:** bad body on a cancelled event -> 400.
+- **Quantity race:** lock the ticket type `FOR UPDATE`, expire overdue holds, then compare.
+
+---
+
+## Phase 4: Orders, idempotency, payments, expiry (most points)
+
+| ID | Requirement | Status |
+|---|---|---|
+| O1 | `POST /api/events/{eventId}/orders` (auth) with `items` + `Idempotency-Key` -> `201 {order, tickets}`. | Todo |
+| O2 | Published events only. Draft, cancelled, unknown -> 404. | Todo |
+| O3 | Ticket type not in this event -> 400. Empty items, non-integer or non-positive quantity -> 400. | Todo |
+| O4 | Merge lines per ticket type. Merged total > max_per_order -> 400 max_per_order_exceeded. | Todo |
+| O5 | Outside `[sales_start, min(sales_end, starts_at))` -> 409 sales_closed. Checked before sold_out. | Todo |
+| O6 | All or nothing. Any line short -> 409 sold_out, nothing held. | Todo |
+| O7 | Never oversell. | Todo |
+| O8 | Total > 0: pending, holds for ORDER_HOLD_SECONDS, `expires_at`, `tickets: []`. | Todo |
+| O9 | Total 0: paid immediately, tickets issued, no ledger entry, fires order.paid. | Todo |
+| I1 | Key required, `^[\x20-\x7E]{1,255}$`, else 400. Per user, kept 24 h or more. | Todo |
+| I2 | Same key, same normalized body (lines merged and sorted, plus event id) -> original status and body, nothing new created. | Todo |
+| I3 | Same key, different body -> 409 idempotency_conflict. | Todo |
+| I4 | Failed requests (any 4xx including sold_out) don't consume the key. | Todo |
+| I5 | Concurrent same key -> exactly one order. | Todo |
+| P1 | `POST /api/orders/{orderId}/pay` (buyer) with card_number. `4242424242424242` -> `200 {order, tickets}`. `4000000000000002` -> 402 payment_declined, stays pending. Else 400 invalid_card. | Todo |
+| P2 | Not pending or past expires_at -> 409 invalid_order_state. Concurrent pay never charges twice. | Todo |
+| P3 | Success: one payment ledger entry for total_cents, one ticket per unit with price_cents snapshot, fires order.paid. | Todo |
+| P4 | Never store or log the full card. Store card_last4. | Todo |
+| P5 | Ticket code `randomBytes(24)` base64url. holder_email and holder_name default to the buyer. | Todo |
+| X1 | Past expires_at -> expired, inventory released (waitlist first). Pay or cancel after expires_at -> 409 even before the sweeper runs. | Todo |
+| X2 | `POST /api/orders/{orderId}/cancel` (buyer) on unexpired pending -> `200 {order}`, releases inventory (waitlist first). Else 409 invalid_order_state. | Todo |
+| V1 | `GET /api/orders/{orderId}`: buyer or org member of the event -> `200 {order, tickets}`, else 404. | Todo |
+| V2 | Pay or cancel by org member who isn't the buyer -> 403. Anyone else -> 404. | Todo |
+| V3 | `GET /api/me/orders`, `GET /api/me/tickets` (holder_email_lower = caller email_lower), `GET /api/orgs/{orgId}/orders` (owner, staff). All paginated. | Todo |
+
+**GOTCHAS**
+- **Idempotency (insert first):** in the transaction, `request_hash = sha256(canonical json)`, then `INSERT INTO idempotency_keys ... ON CONFLICT DO NOTHING RETURNING key`. A concurrent request blocks on the unique index until the first commits or rolls back. 0 rows: read the stored row; hash differs -> 409, else replay status and body. 1 row: do the work, store status and body before commit. Any error rolls back the key too.
+- **Order transaction:** lock event `FOR KEY SHARE` (status published) -> lock ticket types `ORDER BY id FOR UPDATE` -> `expireOverdue` for those ticket types (which promotes waitlists) -> check sales window -> check remaining per line -> insert order, items (and tickets plus outbox if free).
+- **Pay:** validate card format first (400 beats 409) -> lock order `FOR UPDATE` -> if pending and expired, expire it, release, commit, return 409 -> not pending -> 409 -> decline card -> 402 -> success card: paid, tickets, ledger, outbox in one transaction.
+- **Replay:** returns the original response even if the order has since changed.
+
+---
+
+## Phase 5: Refunds, ledger, event cancellation
+
+| ID | Requirement | Status |
+|---|---|---|
+| R1 | `POST /api/orgs/{orgId}/orders/{orderId}/refunds` (owner; staff -> 403; other org's order -> 404) with ticket_ids + Idempotency-Key -> `201 {refund, order}`. | Todo |
+| R2 | Order must be paid or partially_refunded, else 409 invalid_order_state. | Todo |
+| R3 | Amount = sum of price_cents paid. Tickets void. Inventory released (waitlist first). | Todo |
+| R4 | All void -> refunded, else partially_refunded. | Todo |
+| R5 | Empty or duplicate ticket_ids -> 400. Ticket from another order -> 400. Already void -> 409 already_refunded. Checked in -> 409 ticket_checked_in. All 400 checks before any 409. Any failure -> nothing refunded. | Todo |
+| R6 | Idempotent (scope refund, sorted ticket_ids). | Todo |
+| R7 | One refund ledger entry (if amount > 0), fires order.refunded. | Todo |
+| L1 | `GET /api/orgs/{orgId}/ledger` (owner) -> `{items, next_cursor, summary: {gross_cents, refunded_cents, net_cents}}`. Summary covers the whole org. | Todo |
+| L2 | Append-only. Never update or delete. | Todo |
+| L3 | gross = every order ever paid. refunded = every ticket voided by refund or cancellation. net = gross - refunded. Holds under concurrency. | Todo |
+| X3 | `POST .../events/{eventId}/cancel` (owner; staff -> 403). Already cancelled -> 409 event_cancelled. Void all non-void tickets (checked-in and comp too). Refund paid ones: one ledger entry and one order.refunded per affected paid order. Cancel pending orders. Clear the waitlist with no promotions. Set cancelled. Fire event.cancelled. Works on drafts and started events. | Todo |
+
+**GOTCHAS**
+- **Cancel lock:** lock event `FOR UPDATE` first. Orders, pay, check-in take `FOR KEY SHARE` on the event, so nothing races cancellation.
+- **Summary:** one `SUM ... FILTER` query over the covering index. Never sum in JS.
+- **Zero-price:** comp and free tickets are voided, free orders become refunded, no zero ledger entries.
+
+---
+
+## Phase 6: Waitlist
+
+| ID | Requirement | Status |
+|---|---|---|
+| W1 | `POST /api/events/{eventId}/ticket-types/{ttId}/waitlist` (auth) -> `201 {position}`. Unpublished -> 404. Started -> 409 sales_closed. remaining > 0 -> 409 not_sold_out. Duplicate -> 409 already_on_waitlist. | Todo |
+| W2 | Positions 1-based, FIFO, computed at read time. | Todo |
+| W3 | `DELETE .../waitlist` -> 204 (404 if not on list). `GET .../waitlist/me` -> `200 {position}` (404 if not on list). | Todo |
+| W4 | Each released unit promotes the first person in the same transaction: remove entry, create 1-ticket pending order with ORDER_HOLD_SECONDS (paid plus ticket if price 0), fire waitlist.promoted (plus order.paid if free). | Todo |
+| W5 | A promoted order that expires or is cancelled promotes the next person (same helper). | Todo |
+| W6 | Public sale only gets units when the waitlist is empty. Promotion only while the event is published and not started. | Todo |
+
+**GOTCHAS**
+- Position: `COUNT(*) + 1 WHERE ticket_type_id = $1 AND (created_at, seq) < (mine)`.
+- On join: lock the ticket type, expire overdue holds first, then check remaining.
+- Promoted orders skip max_per_order and the idempotency key.
+
+---
+
+## Phase 7: Check-in, attendees, CSV export
+
+| ID | Requirement | Status |
+|---|---|---|
+| K1 | `POST /api/orgs/{orgId}/events/{eventId}/check-in` (owner, staff) with code -> `200 {ticket}` checked_in with checked_in_at. Fires ticket.checked_in. | Todo |
+| K2 | Second check-in -> 409 already_checked_in. Two at once -> exactly one 200. | Todo |
+| K3 | Void -> 409 ticket_void. Unknown code or other event -> 404. | Todo |
+| AT1 | `GET .../attendees` (owner, staff) -> paginated tickets, all statuses, holder info, no codes. | Todo |
+| AT2 | `?q=` case-insensitive substring of holder name or email. `%` and `_` literal. | Todo |
+| CX1 | `GET .../attendees.csv` (owner, staff) -> `200 text/csv`, header `ticket_id,email,name,ticket_type,status,checked_in_at`, every ticket in every status. | Todo |
+| CX2 | Safe in Excel and Sheets whatever was typed. | Todo |
+
+**GOTCHAS**
+- **Check-in:** `UPDATE tickets SET status='checked_in', checked_in_at=now() WHERE code=$1 AND event_id=$2 AND status='valid' RETURNING *`. Zero rows: look up status for 404, already_checked_in or ticket_void.
+- **Wildcards:** `q.replace(/[\\%_]/g, '\\$&')`, then `ILIKE '%' || $1 || '%' ESCAPE '\'` on name or email.
+- **CSV injection:** if a cell starts with `=`, `+`, `-`, `@` (after leading spaces) or with tab, CR or LF, prefix `'`. Quote fields per RFC 4180 (double `"`).
+
+---
+
+## Phase 8: Webhooks (fully secure or removed at 5:45)
+
+| ID | Requirement | Status |
+|---|---|---|
+| H1 | `POST /api/orgs/{orgId}/webhooks` (owner) with url, events -> `201 {webhook, secret}`. GET lists without secrets. DELETE -> 204. URL up to 2,048 chars. | Todo |
+| H2 | events from: order.paid, order.refunded, ticket.checked_in, waitlist.promoted, event.cancelled. Empty or unknown -> 400. | Todo |
+| H3 | Body `{id, type, created_at, data}`. id stable across retries. No ticket codes anywhere. | Todo |
+| H4 | `X-Gatehouse-Timestamp` (Unix seconds), `X-Gatehouse-Signature: sha256=<hex>` of `timestamp + "." + raw_body` with the secret. | Todo |
+| H5 | Async outbox, written in the triggering transaction. Never slows the API. | Todo |
+| H6 | 5 s timeout, `redirect: 'manual'`, any 3xx or non-2xx or timeout fails. Max 5 attempts, wait `BASE * 2^(attempt-1)` after each failure. | Todo |
+| H7 | Exactly one logical delivery per subscribed webhook, across concurrency and restarts. | Todo |
+| H8 | `GET .../webhooks/{id}/deliveries` (owner) -> paginated attempts with status_code (null if none) and created_at. | Todo |
+| H9 | http/https only. Non-public IPs blocked at registration and delivery, unless hostname exactly matches WEBHOOK_ALLOWED_HOSTS (case-insensitive). | Todo |
+
+**GOTCHAS**
+- **SSRF:** parse with `new URL`. If the hostname isn't allowed, resolve all addresses (`dns.lookup(host, {all: true})`). Unwrap IPv4-mapped IPv6. Every address must have `ipaddr.range() === 'unicast'`, otherwise reject. Test: `127.0.0.1`, `[::1]`, `[::ffff:127.0.0.1]`, `169.254.169.254`, `2130706433`, `0x7f.1`, `0.0.0.0`, `10.0.0.1`, `100.64.0.1`, `file:///etc/passwd`.
+- **DNS pinning:** deliver through an undici Agent whose `connect.lookup` returns the already-checked IP.
+- **Codes:** serialize payloads through `stripTicketCodes`. Test that no code appears in any payload.
+
+---
+
+## Phase 9: Cover images (spare time)
+
+| ID | Requirement | Status |
+|---|---|---|
+| CV1 | `PUT .../cover` (owner, staff), multipart field `file` -> `200 {cover_url}`. Replaces the old cover. | Todo |
+| CV2 | PNG (`89 50 4E 47 0D 0A 1A 0A`) or JPEG (`FF D8 FF`) by magic bytes only. Else 400 unsupported_media_type. | Todo |
+| CV3 | Over 5,242,880 bytes -> 413. | Todo |
+| CV4 | `GET /api/events/{eventId}/cover` (public, published only) -> bytes with detected Content-Type and `X-Content-Type-Options: nosniff`. Else 404 JSON. | Todo |
+
+GOTCHA: test an SVG renamed `.png` with `Content-Type: image/png` -> 400.
+
+---
+
+## Phase 10: CSV import (spare time, cut first)
+
+| ID | Requirement | Status |
+|---|---|---|
+| CI1 | `POST .../attendees/import` (owner, staff), multipart `file` -> `200 {imported, errors}`. Missing file or required headers -> 400. Cancelled event -> 409 event_cancelled. | Todo |
+| CI2 | UTF-8, strip BOM, header `email,name,ticket_type` (ticket type by name). | Todo |
+| CI3 | Valid row -> one comp ticket (price 0, no order, no ledger). | Todo |
+| CI4 | Invalid rows skipped as `errors: [{row, reason}]`, row counts data rows from 1. | Todo |
+| CI5 | Valid rows exceed remaining for any type -> 409 sold_out, nothing created. | Todo |
+| CI6 | Over 1,048,576 bytes or over 1,000 rows -> 413. | Todo |
+
+GOTCHA: same locking as orders (ticket types by id, expire holds first) in one transaction. Store names verbatim; sanitize only on export.
+
+---
+
+## Phase 11: Verify and ship
+
+| ID | Requirement | Status |
+|---|---|---|
+| N1 | p95 < 500 ms at 50 clients on: public event list and detail, order detail, org orders, attendees, ledger, order creation. One quick autocannon run. | Todo |
+| N2 | Indexes as in Section 3. No N+1. Remaining for event lists in one batched query. | Todo |
+| N3 | `/hk-security` on every route. `npm audit --omit=dev`. No global rate limits. | Todo |
+| N4 | Root README.md: architecture, how to run tests, known limitations. | Todo |
+| N5 | Root HARNESS.md describes the agent setup and where harness files live. Files committed. | Todo |
+| N6 | Root DECISIONS.md complete. | Todo |
+| N7 | `docker compose down -v && docker compose up --build` -> health 200 in < 60 s. Restart keeps data. Repo public. Emailed. | Todo |
+
+### Must-pass checks before final push
+
+Concurrency (15 pts):
+- [ ] 100 concurrent orders on quantity 10 -> exactly 10 x 201, 90 x 409 sold_out
+- [ ] 50 concurrent orders [A, B] and [B, A] -> no deadlock errors
+- [ ] 20 concurrent pays -> 1 x 200, 1 ledger entry
+- [ ] 20 concurrent check-ins -> 1 x 200
+- [ ] 2 owners demote each other at once -> 1 succeeds, 1 gets 409 last_owner
+- [ ] 10 concurrent same idempotency key -> 1 order, identical responses
+- [ ] Ledger: gross, refunded, net match after concurrent buys and refunds
+
+Security (25 pts):
+- [ ] Cross-tenant: mixing org A's ids with org B's resources -> 404 everywhere
+- [ ] Precedence: no auth + bad body -> 401; non-member + bad body -> 404; staff on owner route + bad body -> 403
+- [ ] SSRF list above -> all 400; redirect not followed
+- [ ] CSV export with `=HYPERLINK(...)`, `+`, `-`, `@`, tab -> all prefixed
+- [ ] `?q=%` and `?q=_` match literally
+- [ ] SVG as .png -> 400; oversized cover and CSV -> 413
+- [ ] No password, token, secret, full card or ticket code in logs or webhook payloads
+- [ ] Revoked token -> 401; 12th login after 11 failures -> 429
+
+---
+
+## Addendum playbook
+
+When an addendum drops: log it below, then `/hk-change <text>`. The agent must: (1) list affected schema, errors, inventory paths, serializers and security surface; (2) run tests for a green baseline; (3) add a forward-only migration if needed; (4) build test-first; (5) update DECISIONS.md; (6) commit and push.
+
+### Addenda log
+
+| ID | Time (ET) | Summary | Affected | Status |
+|---|---|---|---|---|
+
+### Change log
+
+| Time (ET) | Change | IDs |
+|---|---|---|
