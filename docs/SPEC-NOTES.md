@@ -396,9 +396,9 @@ GOTCHA: same locking as orders (ticket types by id, expire holds first) in one t
 
 | ID | Requirement | Status |
 |---|---|---|
-| N1 | p95 < 500 ms at 50 clients on: public event list and detail, order detail, org orders, attendees, ledger, order creation. One quick autocannon run. | Todo |
-| N2 | Indexes as in Section 3. No N+1. Remaining for event lists in one batched query. | Todo |
-| N3 | `/hk-security` on every route. `npm audit --omit=dev`. No global rate limits. | Todo |
+| N1 | p95 < 500 ms at 50 clients on: public event list and detail, order detail, org orders, attendees, ledger, order creation. One quick autocannon run. | Done (p99 <= 44 ms reads, p95 189 ms order create; see ARCHITECTURE) |
+| N2 | Indexes as in Section 3. No N+1. Remaining for event lists in one batched query. | Done (LOAD-1 cascade index added) |
+| N3 | `/hk-security` on every route. `npm audit --omit=dev`. No global rate limits. | Done (/hk-security; npm audit 0 vulnerabilities) |
 | N4 | Root README.md: architecture, how to run tests, known limitations. | Todo |
 | N5 | Root HARNESS.md describes the agent setup and where harness files live. Files committed. | Todo |
 | N6 | Root DECISIONS.md complete. | Todo |
@@ -407,23 +407,26 @@ GOTCHA: same locking as orders (ticket types by id, expire holds first) in one t
 ### Must-pass checks before final push
 
 Concurrency (15 pts):
-- [ ] 100 concurrent orders on quantity 10 -> exactly 10 x 201, 90 x 409 sold_out
-- [ ] 50 concurrent orders [A, B] and [B, A] -> no deadlock errors
-- [ ] 20 concurrent pays -> 1 x 200, 1 ledger entry
-- [ ] 20 concurrent check-ins -> 1 x 200
-- [ ] 2 owners demote each other at once -> 1 succeeds, 1 gets 409 last_owner
-- [ ] 10 concurrent same idempotency key -> 1 order, identical responses
-- [ ] Ledger: gross, refunded, net match after concurrent buys and refunds
+- [x] 100 concurrent orders on quantity 10 -> exactly 10 x 201, 90 x 409 sold_out
+- [x] 50 concurrent orders [A, B] and [B, A] -> no deadlock errors
+- [x] 20 concurrent pays -> 1 x 200, 1 ledger entry
+- [x] 20 concurrent check-ins -> 1 x 200
+- [x] 2 owners demote each other at once -> 1 succeeds, 1 gets 409 last_owner
+- [x] 10 concurrent same idempotency key -> 1 order, identical responses
+- [x] Ledger: gross, refunded, net match after concurrent buys and refunds
 
 Security (25 pts):
-- [ ] Cross-tenant: mixing org A's ids with org B's resources -> 404 everywhere
-- [ ] Precedence: no auth + bad body -> 401; non-member + bad body -> 404; staff on owner route + bad body -> 403
-- [ ] SSRF list above -> all 400; redirect not followed
-- [ ] CSV export with `=HYPERLINK(...)`, `+`, `-`, `@`, tab -> all prefixed
-- [ ] `?q=%` and `?q=_` match literally
-- [ ] SVG as .png -> 400; oversized cover and CSV -> 413
-- [ ] No password, token, secret, full card or ticket code in logs or webhook payloads
-- [ ] Revoked token -> 401; 12th login after 11 failures -> 429
+- [x] Cross-tenant: mixing org A's ids with org B's resources -> 404 everywhere
+- [x] Precedence: no auth + bad body -> 401; non-member + bad body -> 404; staff on owner route + bad body -> 403
+- [x] SSRF list above -> all 400; redirect not followed
+- [x] CSV export with `=HYPERLINK(...)`, `+`, `-`, `@`, tab -> all prefixed
+- [x] `?q=%` and `?q=_` match literally
+- [x] SVG as .png -> 400; oversized cover and CSV -> 413
+- [x] No password, token, secret, full card or ticket code in logs or webhook payloads
+- [x] Revoked token -> 401; 12th login after 11 failures -> 429
+
+- [x] Addendum A: concurrent A->B / B->A team moves (one 200, one team_cycle, no cycle); depth 5 limit; staff in another team 404 on a team event
+- [x] Logs scanned after the run: no password, token, full card, ticket code or webhook secret
 
 - **Addendum A:** add the team access, tree constraint and concurrent-move checks to the must-pass list.
 ---
@@ -468,6 +471,7 @@ When an addendum drops: log it below, then `/hk-change <text>`. The agent must: 
 
 | Time (ET) | Change | IDs |
 |---|---|---|
+| 15:40 | Load pass: autocannon 50 clients x 15 s on public list/detail, order detail, org orders, attendees (+?q=), ledger: p99 14-44 ms, 0 non-2xx; order creation p95 189 ms, 5,602 x 201, DB consistent. All must-pass checks (concurrency, security, Addendum A) pass against Docker. LOAD-1: missing index on webhook_deliveries.webhook_event_id made webhook DELETE O(n^2) (10k events: 5,572 ms -> 86 ms); migration 006. D94 | N1-N3, LOAD-1 |
 | 15:31 | Security pass: 2,132-request attacker fuzz across all routes (field fuzz, SQLi, XSS, malformed and foreign IDs, auth and IDOR, mass assignment, traversal, leakage) found no 500s or leaks. Fixed SEC-1 (IPv4-compatible IPv6 and Azure metadata passed the SSRF check), SEC-2 (security headers on every response, no-store for authenticated ones), SEC-3 (request timeout actually enforced: 408 after 30 s). SEC-4 regression tests. ARCHITECTURE Security section. D93 | SEC-1..4, H9 |
 | 15:21 | Phase 9 review fixes: public cover GET sends an ETag and answers If-None-Match with 304 without reading the bytes; unchanged covers are served from a 64 MiB in-memory LRU with one DB read per version (300 anonymous 5 MB GETs: health 50 ms during the burst, was 3.3 s); a multipart part named `file` counts as the file even without a filename; tests for HEAD, Content-Length, CSP, cover_url on every event response, concurrent uploads. D92 | CV1, CV4 |
 | 15:12 | Phase 9: cover images. `PUT .../cover` (owner, staff; multipart `file`, PNG/JPEG by magic bytes, 5 MiB) replaces the cover under an event row lock; `GET /api/events/{id}/cover` serves published events' covers with the detected type, nosniff and `default-src 'none'`. Multipart reading shared with import (`src/http/multipart.ts`). D91 | CV1-CV4, AD9 |

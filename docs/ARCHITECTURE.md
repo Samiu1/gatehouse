@@ -76,6 +76,50 @@ Full column list: `docs/SPEC-NOTES.md` §3.
 - Money in integer cents. Timestamps end in `Z`. Ticket codes never appear in attendee lists or webhook payloads.
 - An order shows as `expired` once `expires_at <= now()`, even before the sweeper runs.
 
+## Concurrency and performance
+
+**Rules**
+
+- Every race-prone write is one transaction with row locks taken in a single global order: event, ticket types by id (`COLLATE "C"`), orders, tickets, waitlist. Order creation key-shares the event and locks ticket types FOR UPDATE; pay key-shares the event and share-locks ticket types before locking the order; event cancel locks the event FOR UPDATE first; team operations lock the org row (D58).
+- Stock is never a stored counter: `consumed` is computed under the ticket-type lock from live tickets plus unexpired holds (`statement_timestamp()`), and `remaining` also subtracts the waitlist (D74).
+- Uniqueness lives in the database: emails, slugs, memberships, ticket codes, order items, waitlist entries, idempotency keys (insert-first, so concurrent duplicates wait and replay one response).
+- Single-winner updates are conditional: check-in is `UPDATE ... WHERE status = 'valid'`; pay re-reads the order under lock.
+- Background work (hold expiry, waitlist promotion, webhook delivery) uses `FOR UPDATE SKIP LOCKED`, so workers and requests never block each other.
+- Pool: 20 connections per app process (Postgres allows 100); `connectionTimeoutMillis` 5 s.
+
+**Indexes**: every list is keyset-paginated on `(scope, created_at, seq)` with a matching index; every foreign key that cascades has an index on its column (LOAD-1 asserts this from the catalog). No N+1: lists load items, ticket types and remaining counts in batched queries.
+
+**Measured on 2026-12-05** (Docker on a laptop, 50 connections x 15 s, seeded org with 20 events, 500 paid orders, 1,000 tickets, refunds):
+
+| Route | req/s | p50 ms | p97.5 ms | p99 ms | non-2xx |
+|---|---|---|---|---|---|
+| `GET /api/events` | 2,151 | 22 | 30 | 31 | 0 |
+| `GET /api/events/{id}` | 5,810 | 8 | 11 | 14 | 0 |
+| `GET /api/orders/{id}` | 3,017 | 16 | 20 | 22 | 0 |
+| `GET /api/orgs/{id}/orders` | 1,479 | 33 | 40 | 44 | 0 |
+| `GET .../attendees` | 1,937 | 24 | 32 | 41 | 0 |
+| `GET .../attendees?q=` | 2,027 | 23 | 32 | 36 | 0 |
+| `GET /api/orgs/{id}/ledger` | 2,348 | 20 | 28 | 36 | 0 |
+| `POST /api/events/{id}/orders` (one ticket type, unique keys) | 373 | 129 | p95 189 | 199 | 0 |
+
+Order creation is the slowest because every order for one ticket type serialises on that row's lock; that is the price of never overselling, and still well under the 500 ms target.
+
+**Contention checks** (run against Docker, all pass):
+
+| Scenario | Result |
+|---|---|
+| 100 concurrent orders on quantity 10 | 10 x 201, 90 x 409 `sold_out`, 10 units held in the DB |
+| 50 concurrent orders `[A,B]` and `[B,A]` | 50 x 201, no deadlocks |
+| 20 concurrent pays of one order | 1 x 200, 1 ledger entry |
+| 20 concurrent check-ins of one code | 1 x 200, 19 x 409 |
+| 10 concurrent requests, same idempotency key | 1 order, 10 identical responses |
+| Concurrent buys and refunds | ledger gross, refunded and net equal the DB sums |
+| Two owners demote each other | 1 x 200, 1 x 409 `last_owner`, one owner left |
+| Concurrent team moves A under B and B under A | 1 x 200, 1 x 400 `team_cycle`, no cycle |
+| 4 webhook workers on the same rows | each event delivered once (test H7) |
+
+**Fixed by the load pass**: LOAD-1, `webhook_deliveries.webhook_event_id` had no index although it cascades from `webhook_events`; deleting a webhook with 10,000 events took 5,572 ms inside the API request, and 86 ms with the index (migration 006).
+
 ## Security
 
 What is covered, and the test that proves it. Attacker pass on 2026-12-05: 2,132 hostile requests across every route found no 500, no leaked internals and no cross-tenant access.
