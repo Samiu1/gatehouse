@@ -468,6 +468,7 @@ When an addendum drops: log it below, then `/hk-change <text>`. The agent must: 
 
 | Time (ET) | Change | IDs |
 |---|---|---|
+| 14:52 | Phase 8 re-review fixes: compose env values are `${VAR:-default}` so graders can override ORDER_HOLD_SECONDS, WEBHOOK_RETRY_BASE_SECONDS and WEBHOOK_ALLOWED_HOSTS; WEBHOOK_RETRY_BASE_SECONDS accepts 0 and fractions; delivery closes the connection as soon as the status arrives. D88 | C4, H6 |
 | 14:43 | Phase 8 review fixes: delivery runs as a fair pool (64 in flight, 4 per org) so one org's slow receivers cannot stall others; fireWebhooks key-shares webhook rows so a concurrent DELETE cannot fail a payment with 500; DNS for SSRF checks uses c-ares with a 3 s deadline instead of the libuv thread pool. D85-D87 | H5, H7, H9 |
 | 14:32 | Phase 8: webhooks (create, list, delete, deliveries), transactional outbox fired from pay, free orders, refunds, event cancel, check-in and waitlist promotion; leased delivery worker with backoff; SSRF checks at registration and delivery with a pinned address; lead webhooks (AD12). Migration 005, ipaddr.js dependency. D80-D84. AT2 test data made deterministic after one unreproduced failure | H1-H9, AD12, R7, X3, W4, K1 |
 | 14:17 | Phase 7 review fixes: CSV formulas after ';' or tab neutralised (D79); export streaming measured and not adopted (D79); tests for check-in racing refund and event cancel, q with cursor, foreign cursor, repeated params, empty list, limit clamp, raw CSV bytes, 2,500-row export, owner and no-team staff on team events | CX1, CX2, K1-K3, AT1-AT2, AD9 |

@@ -61,8 +61,9 @@ function post(rawUrl: string, pin: PinnedAddress | null, body: string, secret: s
   return new Promise((resolve, reject) => {
     const req = client.request(url, { method: 'POST', headers, agent: false, ...(pin ? { lookup: pinnedLookup(pin) } : {}) }, (res) => {
       clearTimeout(timer);
-      res.resume();
+      // D88: the status is all we need; close now so a trickled body cannot hold the socket.
       resolve(res.statusCode ?? 0);
+      res.destroy();
     });
     const timer = setTimeout(() => req.destroy(new Error('webhook timeout')), timeoutMs);
     req.on('error', (err) => {

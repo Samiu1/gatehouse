@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { loadConfig } from '../../src/config.js';
 import { buildPage, decodeCursor, encodeCursor, parseLimit } from '../../src/http/pagination.js';
 import { isoOrNull } from '../../src/http/serializers.js';
@@ -28,6 +29,25 @@ describe('C4 config', () => {
 
   it('C4: bad numeric env fails fast', () => {
     expect(() => loadConfig({ ...BASE, ORDER_HOLD_SECONDS: 'ten' })).toThrow(/ORDER_HOLD_SECONDS/);
+  });
+});
+
+describe('C4/H6 webhook retry base and compose overrides', () => {
+  it('H6: WEBHOOK_RETRY_BASE_SECONDS accepts 0 and fractions; rejects negatives and junk', () => {
+    expect(loadConfig({ ...BASE, WEBHOOK_RETRY_BASE_SECONDS: '0.5' }).webhookRetryBaseSeconds).toBe(0.5);
+    expect(loadConfig({ ...BASE, WEBHOOK_RETRY_BASE_SECONDS: '0' }).webhookRetryBaseSeconds).toBe(0);
+    expect(loadConfig({ ...BASE, WEBHOOK_RETRY_BASE_SECONDS: ' 3 ' }).webhookRetryBaseSeconds).toBe(3);
+    expect(loadConfig(BASE).webhookRetryBaseSeconds).toBe(2);
+    for (const bad of ['-1', 'abc', 'Infinity', '1e999', '0x10']) {
+      expect(() => loadConfig({ ...BASE, WEBHOOK_RETRY_BASE_SECONDS: bad }), bad).toThrow(/WEBHOOK_RETRY_BASE_SECONDS/);
+    }
+  });
+
+  it('C4: compose lets the environment override tunables, with the same defaults', () => {
+    const compose = readFileSync(new URL('../../docker-compose.yml', import.meta.url), 'utf8');
+    expect(compose).toContain('ORDER_HOLD_SECONDS: "${ORDER_HOLD_SECONDS:-600}"');
+    expect(compose).toContain('WEBHOOK_RETRY_BASE_SECONDS: "${WEBHOOK_RETRY_BASE_SECONDS:-2}"');
+    expect(compose).toContain('WEBHOOK_ALLOWED_HOSTS: "${WEBHOOK_ALLOWED_HOSTS:-}"');
   });
 });
 

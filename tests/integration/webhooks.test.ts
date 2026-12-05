@@ -193,6 +193,22 @@ describe('H3-H8 delivery', () => {
     expect((await testPool().query('SELECT status, attempts FROM webhook_events')).rows[0]).toEqual({ status: 'pending', attempts: 3 });
   });
 
+  it('H6: once the status arrives the connection is closed; a trickled body cannot hold the socket', async () => {
+    const s = await setup(['order.paid']);
+    let open = 0;
+    handler = (_req, res) => {
+      open++;
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      const drip = setInterval(() => res.write('a'), 50);
+      res.on('close', () => { clearInterval(drip); open--; });
+    };
+    await buyAndPay(s.event.id, s.tt, s.buyer);
+    await deliver();
+    await new Promise((r) => setTimeout(r, 300));
+    expect(open).toBe(0);
+    expect((await testPool().query('SELECT status FROM webhook_events')).rows[0].status).toBe('delivered');
+  });
+
   it('H7: concurrent workers deliver each event exactly once; an idempotent replay adds no event', async () => {
     const s = await setup(['order.paid']);
     for (let i = 0; i < 2; i++) await buyAndPay(s.event.id, s.tt, await seedUser());

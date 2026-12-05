@@ -23,9 +23,9 @@ services:
       PORT: "8080"
       DATABASE_URL: postgres://gatehouse:gatehouse-dev-password@db:5432/gatehouse
       CURSOR_SECRET: dev-only-cursor-secret-change-me
-      ORDER_HOLD_SECONDS: "600"
-      WEBHOOK_RETRY_BASE_SECONDS: "2"
-      WEBHOOK_ALLOWED_HOSTS: ""
+      ORDER_HOLD_SECONDS: "${ORDER_HOLD_SECONDS:-600}"
+      WEBHOOK_RETRY_BASE_SECONDS: "${WEBHOOK_RETRY_BASE_SECONDS:-2}"
+      WEBHOOK_ALLOWED_HOSTS: "${WEBHOOK_ALLOWED_HOSTS:-}"
     depends_on:
       db:
         condition: service_healthy

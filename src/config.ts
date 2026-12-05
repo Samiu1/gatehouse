@@ -29,6 +29,17 @@ function positiveInt(env: Env, name: string, fallback: number): number {
   return Number(raw);
 }
 
+/** D88: a plain decimal >= 0 (0 and fractions allowed), e.g. "0.5". */
+function nonNegativeNumber(env: Env, name: string, fallback: number): number {
+  const raw = env[name];
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const value = raw.trim();
+  if (!/^\d+(\.\d+)?$/.test(value) || !Number.isFinite(Number(value))) {
+    throw new Error(`${name} must be a number >= 0`);
+  }
+  return Number(value);
+}
+
 function hostList(raw: string | undefined): string[] {
   if (!raw) return [];
   return raw
@@ -47,7 +58,7 @@ export function loadConfig(env: Env = process.env): Config {
     databaseUrl: required(env, 'DATABASE_URL'),
     cursorSecret,
     orderHoldSeconds: positiveInt(env, 'ORDER_HOLD_SECONDS', 600),
-    webhookRetryBaseSeconds: positiveInt(env, 'WEBHOOK_RETRY_BASE_SECONDS', 2),
+    webhookRetryBaseSeconds: nonNegativeNumber(env, 'WEBHOOK_RETRY_BASE_SECONDS', 2),
     webhookAllowedHosts: hostList(env.WEBHOOK_ALLOWED_HOSTS),
   };
 }
