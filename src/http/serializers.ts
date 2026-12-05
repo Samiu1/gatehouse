@@ -182,9 +182,17 @@ export function serializeRefund(r: { id: string; order_id: string; ticket_ids: s
 }
 
 /** L1: ledger entry object. */
-export function serializeLedgerEntry(e: { id: string; order_id: string; type: string; amount_cents: number; created_at: Date }) {
+export function serializeLedgerEntry(e: {
+  id: string;
+  org_id: string;
+  order_id: string;
+  type: string;
+  amount_cents: number;
+  created_at: Date;
+}) {
   return {
     id: e.id,
+    org_id: e.org_id,
     order_id: e.order_id,
     type: e.type,
     amount_cents: e.amount_cents,

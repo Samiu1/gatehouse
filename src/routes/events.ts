@@ -99,7 +99,11 @@ export async function eventRoutes(app: FastifyInstance): Promise<void> {
     const { a, eventId } = await guardEvent(app, req);
     if (!isOwner(a)) throw new AppError('forbidden', 'Only an owner can cancel an event');
     assertKnownFields(readBody(req), []);
-    return { event: serializeEvent(await cancelEvent(app.pool, a.orgId, eventId)) };
+    // D67: the role is read again once the event is locked; a demoted owner gets 403.
+    const event = await cancelEvent(app.pool, a.orgId, eventId, async (tx) => {
+      if (!isOwner(await loadAccess(tx, a.orgId, a.userId))) throw new AppError('forbidden', 'Only an owner can cancel an event');
+    });
+    return { event: serializeEvent(event) };
   });
 
   app.post<{ Params: EventParams }>('/orgs/:orgId/events/:eventId/ticket-types', async (req, reply) => {

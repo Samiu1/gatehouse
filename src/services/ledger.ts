@@ -4,6 +4,7 @@ import type { Cursor } from '../http/pagination.js';
 export interface LedgerRow {
   id: string;
   seq: number;
+  org_id: string;
   order_id: string;
   type: 'payment' | 'refund';
   amount_cents: number;
@@ -25,7 +26,7 @@ function scopeSql(ledTeams: string[] | null): string {
 /** L1: one keyset page, oldest first. Fetches limit + 1. */
 export async function listLedger(pool: Pool, orgId: string, ledTeams: string[] | null, limit: number, after: Cursor | null) {
   const { rows } = await pool.query<LedgerRow>(
-    `SELECT le.id, le.seq, le.order_id, le.type, le.amount_cents, le.created_at FROM ledger_entries le
+    `SELECT le.id, le.seq, le.org_id, le.order_id, le.type, le.amount_cents, le.created_at FROM ledger_entries le
       WHERE le.org_id = $1 ${scopeSql(ledTeams)}
         AND ($3::timestamptz IS NULL OR (le.created_at, le.seq) > ($3::timestamptz, $4::bigint))
       ORDER BY le.created_at, le.seq LIMIT $5`,

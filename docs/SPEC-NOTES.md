@@ -285,7 +285,7 @@ Order status shown as `expired` whenever `status = 'pending' AND expires_at <= n
 | R2 | Order must be paid or partially_refunded, else 409 invalid_order_state. | Done |
 | R3 | Amount = sum of price_cents paid. Tickets void. Inventory released (waitlist first). | Done (waitlist promotion lands with Phase 6) |
 | R4 | All void -> refunded, else partially_refunded. | Done |
-| R5 | Empty or duplicate ticket_ids -> 400. Ticket from another order -> 400. Already void -> 409 already_refunded. Checked in -> 409 ticket_checked_in. All 400 checks before any 409. Any failure -> nothing refunded. | Done |
+| R5 | Empty or duplicate ticket_ids -> 400. Order not refundable -> 409 invalid_order_state, then ticket from another order -> 400, then already void -> 409 already_refunded, then checked in -> 409 ticket_checked_in (D66). Any failure -> nothing refunded. | Done |
 | R6 | Idempotent (scope refund, sorted ticket_ids). | Done |
 | R7 | One refund ledger entry (if amount > 0), fires order.refunded. | Done (order.refunded fires with Phase 8) |
 | L1 | `GET /api/orgs/{orgId}/ledger` (owner) -> `{items, next_cursor, summary: {gross_cents, refunded_cents, net_cents}}`. Summary covers the whole org. | Done |
@@ -468,6 +468,7 @@ When an addendum drops: log it below, then `/hk-change <text>`. The agent must: 
 
 | Time (ET) | Change | IDs |
 |---|---|---|
+| 13:42 | Phase 5 review fixes: invalid_order_state before the ticket-in-order 400 (D66), refund and cancel role re-checked under the event lock (D67), ledger entries carry org_id (D68) | R2, R5, R1, X3, L1 |
 | 13:31 | Phase 5: refunds (POST /orgs/{orgId}/orders/{orderId}/refunds), ledger with summary, event cancellation. Lead refunds and lead-scoped ledger (AD11). D61-D65. Webhook firing (order.refunded, event.cancelled) waits for Phase 8; waitlist promotion waits for Phase 6 | R1-R7, L1-L3, X3, AD11 |
 | 13:24 | Addendum A review fixes: event/team lock order no longer deadlocks with order creation (D58), team rights re-checked under the org lock (D59), malformed team and user ids are 404 not 500 (D60). Tests in tests/integration/team-races.test.ts | AD5, AD2, AD3, AD6 |
 | 13:12 | Addendum A (teams) built for existing phases: migration 003 (teams, team_memberships, events.team_id), access.ts as the single visibility rule, team and team-member routes, tree constraints under the org lock, event team_id rules, org-removal cleanup, hidden events 404 on event, ticket-type and order routes, org event and order lists filtered. D51-D57. Unbuilt phases annotated | AD1-AD10 |

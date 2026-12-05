@@ -29,6 +29,8 @@ function assertInOrder(ticketIds: string[], tickets: { id: string }[]): void {
 
 /** The 400 check without locks, for a reused key whose body differs (precedence before idempotency_conflict). */
 export async function validateRefundTickets(db: Pool | Tx, orderId: string, ticketIds: string[]): Promise<void> {
+  const order = await findOrder(db, orderId);
+  if (!order || !REFUNDABLE.includes(order.status)) return;
   const { rows } = await db.query<{ id: string }>('SELECT id FROM tickets WHERE order_id = $1', [orderId]);
   assertInOrder(ticketIds, rows);
 }
@@ -48,12 +50,17 @@ async function lockForRefund(tx: Tx, order: OrderRow): Promise<{ order: OrderRow
   return { order: locked, tickets: rows };
 }
 
-/** R2, R5: 400 before 409; already_refunded before ticket_checked_in; any failure refunds nothing. */
+/**
+ * R2, R5 (D66): order state 409 first (pending, cancelled and expired orders
+ * have no tickets, so every id would otherwise look foreign), then tickets of
+ * another order 400, then already_refunded, then ticket_checked_in.
+ * Any failure refunds nothing.
+ */
 function checkRefund(order: OrderRow, tickets: LockedTicket[], ticketIds: string[]): LockedTicket[] {
-  assertInOrder(ticketIds, tickets);
   if (!REFUNDABLE.includes(order.status)) {
     throw new AppError('invalid_order_state', 'Only paid or partially refunded orders can be refunded');
   }
+  assertInOrder(ticketIds, tickets);
   const chosen = tickets.filter((t) => ticketIds.includes(t.id));
   if (chosen.some((t) => t.status === 'void')) throw new AppError('already_refunded', 'A ticket is already refunded');
   if (chosen.some((t) => t.status === 'checked_in')) {
@@ -63,8 +70,9 @@ function checkRefund(order: OrderRow, tickets: LockedTicket[], ticketIds: string
 }
 
 /** R1-R4, R7: void the tickets, record the refund, one refund ledger entry if the amount is above 0. */
-export async function refundTickets(tx: Tx, order: OrderRow, ticketIds: string[]) {
+export async function refundTickets(tx: Tx, order: OrderRow, ticketIds: string[], authorize: () => Promise<void>) {
   const locked = await lockForRefund(tx, order);
+  await authorize();
   const chosen = checkRefund(locked.order, locked.tickets, ticketIds);
   const amount = chosen.reduce((sum, t) => sum + t.price_cents, 0);
   await tx.query(`UPDATE tickets SET status = 'void' WHERE id = ANY($1::text[])`, [ticketIds]);

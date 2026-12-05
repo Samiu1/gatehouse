@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { withTx } from '../db/pool.js';
+import { withTx, type Pool, type Tx } from '../db/pool.js';
 import { requireUser } from '../http/auth.js';
 import { AppError } from '../http/errors.js';
 import { buildPage, decodeCursor, parseLimit } from '../http/pagination.js';
@@ -17,16 +17,19 @@ const MAX_TICKETS = 1000;
 const notFound = () => new AppError('not_found', 'Not found');
 const bad = (message: string) => new AppError('validation_error', message);
 
-/** R1, AD9, AD11: the order must be in this org and its event visible (404); owner or event lead (403). */
-async function loadRefundableOrder(app: FastifyInstance, a: Access, orderId: unknown): Promise<OrderRow> {
-  const order = isId(orderId) ? await findOrder(app.pool, orderId) : null;
-  if (!order || order.org_id !== a.orgId) throw notFound();
-  const { rows } = await app.pool.query<{ team_id: string | null }>('SELECT team_id FROM events WHERE id = $1', [
-    order.event_id,
-  ]);
+/** R1, AD9, AD11: event visible (404), then owner or event lead (403). Run again under the event lock (D67). */
+async function assertMayRefund(db: Pool | Tx, a: Access, eventId: string): Promise<void> {
+  const { rows } = await db.query<{ team_id: string | null }>('SELECT team_id FROM events WHERE id = $1', [eventId]);
   const teamId = rows[0]?.team_id ?? null;
   if (!canSeeEvent(a, teamId)) throw notFound();
   if (!isOwner(a) && !leadsEvent(a, teamId)) throw new AppError('forbidden', 'Only the owner or the event lead can refund');
+}
+
+/** R1: the order must be in this org, else 404. */
+async function loadRefundableOrder(app: FastifyInstance, a: Access, orderId: unknown): Promise<OrderRow> {
+  const order = isId(orderId) ? await findOrder(app.pool, orderId) : null;
+  if (!order || order.org_id !== a.orgId) throw notFound();
+  await assertMayRefund(app.pool, a, order.event_id);
   return order;
 }
 
@@ -57,7 +60,9 @@ export async function refundRoutes(app: FastifyInstance): Promise<void> {
         tx,
         { userId: user.id, scope: REFUND_SCOPE, key, hash },
         async () => {
-          const done = await refundTickets(tx, order, ticketIds);
+          const done = await refundTickets(tx, order, ticketIds, async () =>
+            assertMayRefund(tx, await loadAccess(tx, a.orgId, user.id), order.event_id),
+          );
           const body = JSON.stringify({ refund: serializeRefund(done.refund), order: serializeOrder(done.order) });
           return { status: 201, body };
         },

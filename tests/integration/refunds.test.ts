@@ -162,7 +162,14 @@ describe('R1-R7 refunds', () => {
     const s = await setup();
     const pending = await buy(s.event.id, s.buyer, [{ ticket_type_id: s.ga.id, quantity: 1 }], false);
     const res = await s.refund(s.owner, pending.order.id, { ticket_ids: [s.paid.tickets[0]!.id] });
-    expect(res.statusCode).toBe(400);
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.code).toBe('invalid_order_state');
+    expect((await s.refund(s.owner, pending.order.id, { ticket_ids: ['unknown-ticket'] })).json().error.code)
+      .toBe('invalid_order_state');
+    await call('POST', `/api/orders/${pending.order.id}/cancel`, s.buyer);
+    const cancelled = await s.refund(s.owner, pending.order.id, { ticket_ids: [s.paid.tickets[0]!.id] });
+    expect(cancelled.statusCode).toBe(409);
+    expect(cancelled.json().error.code).toBe('invalid_order_state');
     await testPool().query(`INSERT INTO tickets (id, event_id, order_id, ticket_type_id, holder_email, holder_email_lower,
       holder_name, price_cents, code) SELECT $1, event_id, $2, ticket_type_id, 'x@y.z', 'x@y.z', 'x', 0, $1
       FROM tickets LIMIT 1`, [`fake-${newId()}`.slice(0, 22), pending.order.id]);
@@ -224,7 +231,8 @@ describe('L1-L3 ledger', () => {
     const body = page1.json();
     expect(Object.keys(body).sort()).toEqual(['items', 'next_cursor', 'summary']);
     expect(body.items.map((e: { type: string }) => e.type)).toEqual(['payment', 'refund']);
-    expect(Object.keys(body.items[0]).sort()).toEqual(['amount_cents', 'created_at', 'id', 'order_id', 'type']);
+    expect(Object.keys(body.items[0]).sort()).toEqual(['amount_cents', 'created_at', 'id', 'order_id', 'org_id', 'type']);
+    expect(body.items[0].org_id).toBe(s.orgId);
     const price = await s.priceOf(s.paid.tickets[0]!.id);
     const summary = { gross_cents: 15000, refunded_cents: price, net_cents: 15000 - price };
     expect(body.summary).toEqual(summary);
@@ -377,5 +385,53 @@ describe('AD11 leads: refunds and ledger', () => {
   it('AD11: leads still cannot cancel events (owner only)', async () => {
     const s = await teamSetup();
     expect((await call('POST', `/api/orgs/${s.orgId}/events/${s.event.id}/cancel`, s.lead)).statusCode).toBe(403);
+  });
+});
+
+describe('R1/X3 role re-checked under the event lock', () => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  async function demoteWhileHoldingEvent(eventId: string, orgId: string, userId: string, run: () => Promise<{ statusCode: number }>) {
+    const hold = await testPool().connect();
+    try {
+      await hold.query('BEGIN');
+      await hold.query('SELECT 1 FROM events WHERE id = $1 FOR UPDATE', [eventId]);
+      const pending = run();
+      await sleep(300);
+      await testPool().query(`UPDATE memberships SET role = 'staff' WHERE org_id = $1 AND user_id = $2`, [orgId, userId]);
+      await hold.query('COMMIT');
+      return await pending;
+    } finally {
+      hold.release();
+    }
+  }
+
+  it('R1: an owner demoted while their refund waits gets 403 and nothing is refunded', async () => {
+    const s = await setup();
+    const owner2 = await seedUser();
+    await testPool().query(`INSERT INTO memberships (org_id, user_id, role) VALUES ($1, $2, 'owner')`, [s.orgId, owner2.id]);
+    const res = await demoteWhileHoldingEvent(s.event.id, s.orgId, owner2.id,
+      () => s.refund(owner2, s.paid.order.id, { ticket_ids: [s.paid.tickets[0]!.id] }));
+    expect(res.statusCode).toBe(403);
+    expect(await count('refunds')).toBe(0);
+  });
+
+  it('X3: an owner demoted while their cancel waits gets 403 and the event is not cancelled', async () => {
+    const s = await setup();
+    const owner2 = await seedUser();
+    await testPool().query(`INSERT INTO memberships (org_id, user_id, role) VALUES ($1, $2, 'owner')`, [s.orgId, owner2.id]);
+    const res = await demoteWhileHoldingEvent(s.event.id, s.orgId, owner2.id,
+      () => call('POST', `/api/orgs/${s.orgId}/events/${s.event.id}/cancel`, owner2));
+    expect(res.statusCode).toBe(403);
+    expect((await call('GET', `/api/events/${s.event.id}`)).statusCode).toBe(200);
+  });
+
+  it('R6: a finished refund replays its 201 even after the event was cancelled', async () => {
+    const s = await setup();
+    const body = { ticket_ids: [s.paid.tickets[0]!.id] };
+    const first = await s.refund(s.owner, s.paid.order.id, body, 'replay');
+    await call('POST', `/api/orgs/${s.orgId}/events/${s.event.id}/cancel`, s.owner);
+    const again = await s.refund(s.owner, s.paid.order.id, body, 'replay');
+    expect(again.statusCode).toBe(201);
+    expect(again.body).toBe(first.body);
   });
 });

@@ -45,9 +45,10 @@ async function voidAndRefund(tx: Tx, eventId: string, orgId: string): Promise<vo
  * order ends refunded, the waitlist is cleared with no promotions, and the
  * event becomes cancelled. event.cancelled and order.refunded webhooks land with Phase 8.
  */
-export async function cancelEvent(pool: Pool, orgId: string, eventId: string) {
+export async function cancelEvent(pool: Pool, orgId: string, eventId: string, authorize: (tx: Tx) => Promise<void>) {
   return withTx(pool, async (tx) => {
     const event = await getEvent(tx, eventId, 'FOR UPDATE');
+    await authorize(tx);
     if (event.status === 'cancelled') throw new AppError('event_cancelled', 'Event is already cancelled');
     await tx.query(
       `SELECT 1 FROM orders WHERE event_id = $1 AND status IN ('pending', 'paid', 'partially_refunded')
