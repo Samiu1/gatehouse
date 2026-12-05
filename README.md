@@ -126,6 +126,7 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for modules, the data model, 
 - Inventory, payments, refunds, waitlist promotion, check-in and imports run in transactions with one global lock order (event, ticket types by id, orders, tickets, waitlist), so concurrent buyers cannot oversell and nothing deadlocks.
 - Unique constraints and idempotency keys are enforced in the database.
 - Webhooks use a transactional outbox and a background worker with leased, fair delivery.
+- Cover images live in Postgres; the public GET answers revalidation with 304 and serves unchanged covers from a 64 MB in-memory cache.
 
 ## Known limits and roadmap
 

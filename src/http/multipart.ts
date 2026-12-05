@@ -10,6 +10,8 @@ import { AppError } from './errors.js';
 export async function registerMultipart(app: FastifyInstance, maxBytes: number): Promise<void> {
   await app.register(multipart, {
     throwFileSizeLimit: true,
+    // A part named `file` is the file even without a filename (busboy otherwise wants octet-stream).
+    isPartAFile: (field, _type, filename) => field === 'file' || filename !== undefined,
     limits: { fileSize: maxBytes, files: 1, fields: 10, fieldSize: 1024, parts: 20, headerPairs: 50 },
   });
 }

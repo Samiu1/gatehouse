@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { closeTestPool, makeApp, resetDb, testPool } from '../helpers/app.js';
 import { caller, seedPublishedEvent, setStatus } from '../helpers/events.js';
 import { bearer, type TestUser } from '../helpers/fixtures.js';
-import { MULTIPART_TYPE, multipart } from '../helpers/multipart.js';
+import { BOUNDARY, MULTIPART_TYPE, multipart } from '../helpers/multipart.js';
 import { joinTeam, seedTeam } from '../helpers/teams.js';
 
 let app: FastifyInstance;
@@ -162,5 +162,82 @@ describe('CV4 public GET', () => {
     expect((await s.fetchCover()).statusCode).toBe(404);
     await setStatus(s.event.id, 'published');
     expect((await s.fetchCover()).headers['content-type']).toBe('image/jpeg');
+  });
+});
+
+describe('Phase 9 review fixes', () => {
+  it('CV4: ETag on GET; If-None-Match answers 304 with no body; a new upload changes the ETag', async () => {
+    const s = await setup();
+    await s.upload(s.owner, PNG);
+    const first = await s.fetchCover();
+    const etag = first.headers.etag as string;
+    expect(etag).toMatch(/^"[^"]+"$/);
+    const again = await app.inject({ method: 'GET', url: `/api/events/${s.event.id}/cover`, headers: { 'if-none-match': etag } });
+    expect(again.statusCode).toBe(304);
+    expect(again.rawPayload.length).toBe(0);
+    await s.upload(s.owner, JPEG);
+    const after = await app.inject({ method: 'GET', url: `/api/events/${s.event.id}/cover`, headers: { 'if-none-match': etag } });
+    expect(after.statusCode).toBe(200);
+    expect(after.headers.etag).not.toBe(etag);
+    expect(after.rawPayload.equals(JPEG)).toBe(true);
+  });
+
+  it('CV4: repeat GETs of an unchanged cover are served from memory, not re-read from the database', async () => {
+    const s = await setup();
+    await s.upload(s.owner, PNG);
+    await s.fetchCover();
+    // Same updated_at and size, different bytes: only a cached copy can still return the original.
+    await testPool().query(`UPDATE event_covers SET bytes = decode(repeat('00', octet_length(bytes)), 'hex')`);
+    expect((await s.fetchCover()).rawPayload.equals(PNG)).toBe(true);
+  });
+
+  it('CV4: HEAD, Content-Length and CSP', async () => {
+    const s = await setup();
+    await s.upload(s.owner, JPEG);
+    const get = await s.fetchCover();
+    expect(get.headers['content-length']).toBe(String(JPEG.length));
+    expect(get.headers['content-security-policy']).toBe("default-src 'none'");
+    const head = await app.inject({ method: 'HEAD', url: `/api/events/${s.event.id}/cover` });
+    expect(head.statusCode).toBe(200);
+    expect(head.headers['content-type']).toBe('image/jpeg');
+    expect(head.rawPayload.length).toBe(0);
+  });
+
+  it('CV1: a file part with no filename and an image type is still the file', async () => {
+    const s = await setup();
+    const res = await app.inject({
+      method: 'PUT', url: s.url,
+      headers: { ...bearer(s.owner), 'content-type': MULTIPART_TYPE },
+      payload: Buffer.concat([
+        Buffer.from(`--${BOUNDARY}\r\nContent-Disposition: form-data; name="file"\r\nContent-Type: image/png\r\n\r\n`),
+        PNG,
+        Buffer.from(`\r\n--${BOUNDARY}--\r\n`),
+      ]),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+  });
+
+  it('CV1: cover_url appears on org list, public list, PATCH and publish responses', async () => {
+    const s = await setup();
+    const url = (await s.upload(s.owner, PNG)).json().cover_url;
+    const orgList = await call('GET', s.base, s.owner);
+    expect(orgList.json().items.find((e: { id: string }) => e.id === s.event.id).cover_url).toBe(url);
+    const pub = await call('GET', '/api/events', undefined);
+    expect(pub.json().items.find((e: { id: string }) => e.id === s.event.id).cover_url).toBe(url);
+    const patched = await call('PATCH', `${s.base}/${s.event.id}`, s.owner, { title: 'New' });
+    expect(patched.json().event.cover_url).toBe(url);
+    await setStatus(s.event.id, 'draft');
+    const published = await call('POST', `${s.base}/${s.event.id}/publish`, s.owner);
+    expect(published.json().event.cover_url).toBe(url);
+  });
+
+  it('CV1: concurrent uploads leave exactly one cover, equal to one of them', async () => {
+    const s = await setup();
+    const bodies = Array.from({ length: 8 }, (_, i) => Buffer.concat([PNG, Buffer.from(`-${i}`)]));
+    const results = await Promise.all(bodies.map((b) => s.upload(s.owner, b)));
+    expect(results.every((r) => r.statusCode === 200)).toBe(true);
+    expect((await testPool().query('SELECT count(*)::int AS n FROM event_covers')).rows[0].n).toBe(1);
+    const served = (await s.fetchCover()).rawPayload;
+    expect(bodies.some((b) => b.equals(served))).toBe(true);
   });
 });
