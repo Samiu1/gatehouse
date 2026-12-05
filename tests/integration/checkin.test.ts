@@ -231,3 +231,116 @@ describe('AD9/AD10 check-in, attendees and export follow team visibility', () =>
     expect((await s.checkIn(s.staff, { code: s.tickets[0]!.code })).statusCode).toBe(200);
   });
 });
+
+describe('Phase 7 review: injection after separators, streaming export, more coverage', () => {
+  it('CX2: a formula after a ; or tab inside a cell is neutralised too (Excel in ;-separator locales)', async () => {
+    const s = await setup();
+    await comp(s.event.id, s.tts[1]!.id, "x;=cmd|'/C calc'!A0;", 'semi@x.test');
+    await comp(s.event.id, s.tts[1]!.id, 'a; +1', 'semi2@x.test');
+    await comp(s.event.id, s.tts[1]!.id, 'tab\t@SUM(1)', 'tab@x.test');
+    const res = await call('GET', `${s.base}/attendees.csv`, s.owner);
+    for (const piece of res.body.split(/[;\t]/).slice(1)) expect(piece, JSON.stringify(piece)).not.toMatch(/^\s*[=+\-@]/);
+    const rows = parseCsv(res.body).slice(1);
+    expect(rows.find((r) => r[1] === 'semi@x.test')![2]).toBe("x;'=cmd|'/C calc'!A0;");
+  });
+
+  it('CX1: raw bytes: exact header line, CRLF endings, no BOM, attachment disposition', async () => {
+    const s = await setup();
+    const res = await call('GET', `${s.base}/attendees.csv`, s.owner);
+    expect(res.headers['content-type']).toBe('text/csv; charset=utf-8');
+    expect(res.headers['content-disposition']).toBe('attachment; filename="attendees.csv"');
+    expect(res.rawPayload[0]).toBe('t'.charCodeAt(0));
+    expect(res.body.startsWith('ticket_id,email,name,ticket_type,status,checked_in_at\r\n')).toBe(true);
+    expect(res.body.replace(/\r\n/g, '')).not.toMatch(/[\r\n]/);
+    expect(res.body.endsWith('\r\n')).toBe(true);
+    expect(res.body.split('\r\n').filter(Boolean)).toHaveLength(3);
+  });
+
+  it('CX1: a large export holds every ticket exactly once, oldest first', async () => {
+    const s = await setup();
+    await testPool().query(
+      `INSERT INTO tickets (id, event_id, order_id, ticket_type_id, holder_email, holder_email_lower, holder_name, price_cents, code)
+       SELECT 'bulk' || lpad(g::text, 18, '0'), $1, NULL, $2, 'b' || g || '@x.test', 'b' || g || '@x.test', 'B' || g, 0, 'c' || g
+         FROM generate_series(1, 2500) g`,
+      [s.event.id, s.tts[1]!.id],
+    );
+    const res = await call('GET', `${s.base}/attendees.csv`, s.owner);
+    const ids = parseCsv(res.body).slice(1).map((r) => r[0]);
+    expect(ids).toHaveLength(2502);
+    expect(new Set(ids).size).toBe(2502);
+    const expected = (await testPool().query('SELECT id FROM tickets WHERE event_id = $1 ORDER BY created_at, seq', [s.event.id])).rows.map((r) => r.id);
+    expect(ids).toEqual(expected);
+  });
+
+  it('K1-K3: check-in racing a refund of the same ticket: exactly one wins; a cancelled event\'s tickets are ticket_void', async () => {
+    for (let i = 0; i < 5; i++) {
+      await resetDb();
+      const s = await setup();
+      const [checkin, refund] = await Promise.all([
+        s.checkIn(s.staff, { code: s.tickets[0]!.code }),
+        app.inject({
+          method: 'POST', url: `/api/orgs/${s.orgId}/orders/${s.orderId}/refunds`,
+          headers: { ...bearer(s.owner), 'content-type': 'application/json', 'idempotency-key': `r${i}` },
+          payload: JSON.stringify({ ticket_ids: [s.tickets[0]!.id] }),
+        }),
+      ]);
+      const pair = [checkin.statusCode, refund.statusCode];
+      expect([[200, 409], [409, 201]]).toContainEqual(pair);
+      if (pair[0] === 409) expect(checkin.json().error.code).toBe('ticket_void');
+      else expect(refund.json().error.code).toBe('ticket_checked_in');
+    }
+    const s = await setup();
+    const [checkin, cancel] = await Promise.all([
+      s.checkIn(s.staff, { code: s.tickets[1]!.code }),
+      call('POST', `${s.base}/cancel`, s.owner),
+    ]);
+    expect(cancel.statusCode).toBe(200);
+    expect([200, 409]).toContain(checkin.statusCode);
+    const after = await s.checkIn(s.staff, { code: s.tickets[0]!.code });
+    expect(after.statusCode).toBe(409);
+    expect(after.json().error.code).toBe('ticket_void');
+  });
+
+  it('AT1/AT2: q with a cursor walks pages without gaps; foreign cursor, repeated params 400; empty list; limit clamps to 100', async () => {
+    const s = await setup();
+    for (let i = 0; i < 5; i++) await comp(s.event.id, s.tts[1]!.id, `Match ${i}`, `m${i}@x.test`);
+    await comp(s.event.id, s.tts[1]!.id, 'Other', 'o@x.test');
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    do {
+      const url = `${s.base}/attendees?q=match&limit=2${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+      const page = (await call('GET', url, s.owner)).json();
+      seen.push(...page.items.map((t: { holder_name: string }) => t.holder_name));
+      cursor = page.next_cursor;
+    } while (cursor);
+    expect(seen).toEqual(['Match 0', 'Match 1', 'Match 2', 'Match 3', 'Match 4']);
+    const other = await setup();
+    const foreign = (await call('GET', `${other.base}/attendees?limit=1`, other.owner)).json().next_cursor;
+    expect((await call('GET', `${s.base}/attendees?cursor=${encodeURIComponent(foreign)}`, s.owner)).statusCode).toBe(400);
+    for (const qs of ['q=a&q=b', 'limit=1&limit=2', 'cursor=a&cursor=b']) {
+      expect((await call('GET', `${s.base}/attendees?${qs}`, s.owner)).statusCode, qs).toBe(400);
+    }
+    const draft = (await call('POST', `/api/orgs/${s.orgId}/events`, s.owner, {
+      title: 'Empty', timezone: 'UTC', starts_at_local: '2027-01-01T10:00', ends_at_local: '2027-01-01T12:00',
+    })).json().event;
+    expect((await call('GET', `/api/orgs/${s.orgId}/events/${draft.id}/attendees`, s.owner)).json()).toEqual({ items: [], next_cursor: null });
+    await testPool().query(
+      `INSERT INTO tickets (id, event_id, order_id, ticket_type_id, holder_email, holder_email_lower, holder_name, price_cents, code)
+       SELECT 'many' || lpad(g::text, 18, '0'), $1, NULL, $2, 'x@x.test', 'x@x.test', 'X', 0, 'mc' || g FROM generate_series(1, 120) g`,
+      [s.event.id, s.tts[1]!.id],
+    );
+    expect((await call('GET', `${s.base}/attendees?limit=500`, s.owner)).json().items).toHaveLength(100);
+  });
+
+  it('AD9: the owner (even in a team) and staff in no team see a team event\'s attendees and CSV', async () => {
+    const s = await setup();
+    const music = await seedTeam(s.orgId, 'Music');
+    const sports = await seedTeam(s.orgId, 'Sports');
+    await joinTeam(sports, s.owner.id);
+    await testPool().query('UPDATE events SET team_id = $2 WHERE id = $1', [s.event.id, music]);
+    for (const u of [s.owner, s.staff]) {
+      expect((await call('GET', `${s.base}/attendees`, u)).statusCode).toBe(200);
+      expect((await call('GET', `${s.base}/attendees.csv`, u)).statusCode).toBe(200);
+    }
+  });
+});

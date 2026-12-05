@@ -468,6 +468,7 @@ When an addendum drops: log it below, then `/hk-change <text>`. The agent must: 
 
 | Time (ET) | Change | IDs |
 |---|---|---|
+| 14:17 | Phase 7 review fixes: CSV formulas after ';' or tab neutralised (D79); export streaming measured and not adopted (D79); tests for check-in racing refund and event cancel, q with cursor, foreign cursor, repeated params, empty list, limit clamp, raw CSV bytes, 2,500-row export, owner and no-team staff on team events | CX1, CX2, K1-K3, AT1-AT2, AD9 |
 | 14:06 | Phase 7: check-in (one conditional UPDATE under the event key-share), attendee list with literal ?q= search, CSV export with formula neutralising and RFC 4180 quoting; ids never start with '-'. D76-D78 | K1-K3, AT1-AT2, CX1-CX2, AD9, AD10 |
 | 14:00 | Phase 6 review fixes: rejoin is 409 before promotion (D73); remaining excludes units owed to waiting people, buyer reads promote, sweeper every 250 ms (D74); bulk promotion on a (ticket_type_id, seq) index, migration 004 (D75) | W1, W4, W6 |
 | 13:49 | Phase 6: waitlist join/leave/position and promotion on every release (order cancel, refund, expiry sweeper, and before any public order). Order cancel and refund now lock ticket types FOR UPDATE. D69-D72 | W1-W6, R3, X2 |
