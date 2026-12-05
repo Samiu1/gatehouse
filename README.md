@@ -91,11 +91,13 @@ All paths are under `/api`. "Owner" and "staff" are org roles; a team lead is st
 | GET | `/orgs/{orgId}/events/{eventId}/attendees` | Owner, staff |
 | POST | `/orgs/{orgId}/events/{eventId}/attendees/import` | Owner, staff (multipart `file`) |
 | GET | `/orgs/{orgId}/events/{eventId}/attendees.csv` | Owner, staff |
+| PUT | `/orgs/{orgId}/events/{eventId}/cover` | Owner, staff (multipart `file`, PNG or JPEG, max 5 MB) |
+| GET | `/events/{eventId}/cover` | Anyone (published events) |
 | GET, POST | `/orgs/{orgId}/webhooks` | Owner, team lead (own webhooks) |
 | DELETE | `/orgs/{orgId}/webhooks/{webhookId}` | Owner, team lead (own webhooks) |
 | GET | `/orgs/{orgId}/webhooks/{webhookId}/deliveries` | Owner, team lead (own webhooks) |
 
-Lists are paginated with `?limit=` and `?cursor=` and return `{items, next_cursor}`. Cover images (Phase 9) are not built yet.
+Lists are paginated with `?limit=` and `?cursor=` and return `{items, next_cursor}`.
 
 ## Testing
 
@@ -127,5 +129,4 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for modules, the data model, 
 
 ## Known limits and roadmap
 
-- Phase 9 (cover images) is not built.
 - Open items are tracked in [`docs/SPEC-NOTES.md`](docs/SPEC-NOTES.md).

@@ -7,6 +7,7 @@ import { installBodyParsers, JSON_BODY_LIMIT } from './http/validate.js';
 import { attendeeImportRoutes } from './routes/attendeeImport.js';
 import { attendeeRoutes } from './routes/attendees.js';
 import { authRoutes } from './routes/auth.js';
+import { coverRoutes } from './routes/covers.js';
 import { eventRoutes } from './routes/events.js';
 import { healthRoutes } from './routes/health.js';
 import { orderListRoutes } from './routes/orderLists.js';
@@ -74,6 +75,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   await app.register(waitlistRoutes, { prefix: '/api' });
   await app.register(attendeeRoutes, { prefix: '/api' });
   await app.register(attendeeImportRoutes, { prefix: '/api' });
+  await app.register(coverRoutes, { prefix: '/api' });
   await app.register(webhookRoutes, { prefix: '/api' });
   return app;
 }

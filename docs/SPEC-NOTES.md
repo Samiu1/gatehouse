@@ -366,10 +366,10 @@ Order status shown as `expired` whenever `status = 'pending' AND expires_at <= n
 
 | ID | Requirement | Status |
 |---|---|---|
-| CV1 | `PUT .../cover` (owner, staff), multipart field `file` -> `200 {cover_url}`. Replaces the old cover. | Todo |
-| CV2 | PNG (`89 50 4E 47 0D 0A 1A 0A`) or JPEG (`FF D8 FF`) by magic bytes only. Else 400 unsupported_media_type. | Todo |
-| CV3 | Over 5,242,880 bytes -> 413. | Todo |
-| CV4 | `GET /api/events/{eventId}/cover` (public, published only) -> bytes with detected Content-Type and `X-Content-Type-Options: nosniff`. Else 404 JSON. | Todo |
+| CV1 | `PUT .../cover` (owner, staff), multipart field `file` -> `200 {cover_url}`. Replaces the old cover. | Done |
+| CV2 | PNG (`89 50 4E 47 0D 0A 1A 0A`) or JPEG (`FF D8 FF`) by magic bytes only. Else 400 unsupported_media_type. | Done |
+| CV3 | Over 5,242,880 bytes -> 413. | Done |
+| CV4 | `GET /api/events/{eventId}/cover` (public, published only) -> bytes with detected Content-Type and `X-Content-Type-Options: nosniff`. Else 404 JSON. | Done |
 
 GOTCHA: test an SVG renamed `.png` with `Content-Type: image/png` -> 400.
 
@@ -442,7 +442,7 @@ Source: Addendum A text (Dec 5, 2026), received in the session; the committed SP
 | AD6 | `events.team_id` on create and PATCH, on every event object. Other-org team 404. Staff in teams may only set a team they cover (else 403). Changing team_id: owner, or lead of the current AND the new team; leads cannot move to null; anyone else who can see the event 403. | Done |
 | AD7 | Removing a user from the org removes all their team memberships. | Done |
 | AD8 | `src/services/access.ts`: isOwner, coveredTeamIds (teams the user belongs to plus descendants, recursive CTE), canSeeEvent, leadsEvent, and a SQL fragment for event lists. Owner: everything. Staff in no team: everything. Staff in teams: team_id IS NULL OR team_id in the covered set. leadsEvent is false for team_id NULL. | Done |
-| AD9 | Every route that takes an event or something inside it returns 404 when the caller can't see the event (orders, pay and cancel by staff, tickets, check-in, attendees, CSV, covers). Buyers and public routes unaffected. | Done for built routes (events, ticket types, orders, pay, cancel, refunds, event cancel, check-in, attendees, CSV export); CSV import (Phase 10); covers come with Phase 9 |
+| AD9 | Every route that takes an event or something inside it returns 404 when the caller can't see the event (orders, pay and cancel by staff, tickets, check-in, attendees, CSV, covers). Buyers and public routes unaffected. | Done for built routes (events, ticket types, orders, pay, cancel, refunds, event cancel, check-in, attendees, CSV export); CSV import (Phase 10), cover upload (Phase 9; public cover GET unaffected) |
 | AD10 | Lists filtered by the same rule: org events, org orders, attendees, CSV export, ledger. | Done (org events, org orders, ledger, attendees, CSV export) |
 | AD11 | Leads may refund and view the ledger (entries and summary limited to events they lead) for events they lead; staff who don't lead the event still get 403. | Done (refunds, ledger and summary scoped to led events; event cancel stays owner-only) |
 | AD12 | Webhooks: created_by and scope (owner or lead) fixed at creation; owner webhooks get everything; lead webhooks only get events the creator leads at fire time; leads list, delete and see deliveries only for their own webhooks (others 404). | Done |
@@ -468,6 +468,7 @@ When an addendum drops: log it below, then `/hk-change <text>`. The agent must: 
 
 | Time (ET) | Change | IDs |
 |---|---|---|
+| 15:12 | Phase 9: cover images. `PUT .../cover` (owner, staff; multipart `file`, PNG/JPEG by magic bytes, 5 MiB) replaces the cover under an event row lock; `GET /api/events/{id}/cover` serves published events' covers with the detected type, nosniff and `default-src 'none'`. Multipart reading shared with import (`src/http/multipart.ts`). D91 | CV1-CV4, AD9 |
 | 15:07 | Phase 10 review fixes: text after a closing quote is now a row error (only an unclosed quote fails the file); import stock subtracts people still on the waitlist, matching public `remaining`; root README.md added (run, env, API table, tests). D90 | CI4, CI5, N4 |
 | 14:59 | Phase 10: CSV import (`POST .../attendees/import`, multipart `file`) issuing comp tickets in one transaction with order-creation lock order; header any order/case, BOM stripped, UTF-8 only, row errors by data row, whole-file 409 sold_out, 413 over 1 MiB or 1,000 rows. Added @fastify/multipart (scoped to this route). D89 | CI1-CI6, AD9 |
 | 14:52 | Phase 8 re-review fixes: compose env values are `${VAR:-default}` so graders can override ORDER_HOLD_SECONDS, WEBHOOK_RETRY_BASE_SECONDS and WEBHOOK_ALLOWED_HOSTS; WEBHOOK_RETRY_BASE_SECONDS accepts 0 and fractions; delivery closes the connection as soon as the status arrives. D88 | C4, H6 |
