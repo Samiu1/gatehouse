@@ -155,8 +155,8 @@ Order status shown as `expired` whenever `status = 'pending' AND expires_at <= n
 | C7 | Money in integer cents. Timestamps end in `Z` via `toISOString()`. | Done |
 | C8 | Opaque random text IDs. Unknown or malformed path IDs return 404, never a cast error. | Done |
 | C9 | Lists: `limit` default 50, over 100 clamped to 100, under 1 or non-integer is 400. Signed `cursor`; forged or other-endpoint cursor is 400. `{items, next_cursor}`, oldest first. | Done |
-| C10 | Precedence 401 -> 404 -> 403 -> 400 -> 409. 402 after 409 on pay. 413 after 403 on uploads. | Todo |
-| C11 | Cross-tenant always 404. | Todo |
+| C10 | Precedence 401 -> 404 -> 403 -> 400 -> 409. 402 after 409 on pay. 413 after 403 on uploads. | Done |
+| C11 | Cross-tenant always 404. | Done |
 | C12 | No secrets in logs or responses. Pino redact `req.headers.authorization`, `*.password`, `*.card_number`, `*.secret`, `*.token`. | Done |
 
 **GOTCHAS**
@@ -434,5 +434,6 @@ When an addendum drops: log it below, then `/hk-change <text>`. The agent must: 
 
 | Time (ET) | Change | IDs |
 |---|---|---|
+| 11:55 | Shared pipeline landed: auth.ts (401), guards.ts membership (404) and role (403), then readBody/assertKnownFields (400). Every new route uses it and gets its own precedence test | C10, C11 |
 | 11:45 | C6 changed to match SPEC.md: unknown body fields now 400, not ignored (D33). D22 kept after review | C6 |
 | 11:30 | Phase 0 skeleton landed; C10, C11 enforced per route as routes land | C1-C9, C12 |

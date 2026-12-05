@@ -1,0 +1,33 @@
+import type { Pool, Tx } from '../db/pool.js';
+import { isId } from '../ids.js';
+import { AppError } from './errors.js';
+
+export type Role = 'owner' | 'staff';
+
+export interface Membership {
+  orgId: string;
+  userId: string;
+  role: Role;
+}
+
+const notFound = () => new AppError('not_found', 'Not found');
+
+/**
+ * Step 2 of the error pipeline. Unknown org, malformed id and non-member all
+ * look the same: 404, so other tenants' orgs are never revealed (C11).
+ */
+export async function loadMembership(db: Pool | Tx, orgId: unknown, userId: string): Promise<Membership> {
+  if (!isId(orgId)) throw notFound();
+  const { rows } = await db.query<{ role: Role }>(
+    'SELECT role FROM memberships WHERE org_id = $1 AND user_id = $2',
+    [orgId, userId],
+  );
+  const row = rows[0];
+  if (!row) throw notFound();
+  return { orgId, userId, role: row.role };
+}
+
+/** Step 3 of the error pipeline: a member without the role gets 403. */
+export function requireRole(m: Membership, roles: readonly Role[]): void {
+  if (!roles.includes(m.role)) throw new AppError('forbidden', 'Forbidden');
+}

@@ -1,6 +1,7 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import type { Config } from './config.js';
 import type { Pool } from './db/pool.js';
+import { installAuth } from './http/auth.js';
 import { frameworkErrorHandler, installErrorHandling } from './http/errors.js';
 import { installBodyParsers, JSON_BODY_LIMIT } from './http/validate.js';
 import { healthRoutes } from './routes/health.js';
@@ -48,6 +49,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   app.decorate('config', deps.config);
   installBodyParsers(app);
   installErrorHandling(app);
+  installAuth(app);
   await app.register(healthRoutes, { prefix: '/api' });
   return app;
 }
