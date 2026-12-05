@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { requireUser } from '../http/auth.js';
+import { AppError } from '../http/errors.js';
 import { assertTicketTypeInEvent } from '../http/guards.js';
 import { buildPage, decodeCursor, parseLimit } from '../http/pagination.js';
 import { serializeEvent, serializeTicketType } from '../http/serializers.js';
@@ -8,9 +9,11 @@ import { createEvent, getEvent, listOrgEvents, publishEvent, updateEvent } from 
 import {
   assertMayAssignTeam,
   assertMayMoveEvent,
+  isOwner,
   loadAccess,
   loadVisibleEvent,
 } from '../services/access.js';
+import { cancelEvent } from '../services/eventCancel.js';
 import { createTicketType, listTicketTypes, updateTicketType } from '../services/ticketTypes.js';
 import {
   EVENT_KEYS,
@@ -89,6 +92,14 @@ export async function eventRoutes(app: FastifyInstance): Promise<void> {
     const { eventId } = await guardEvent(app, req);
     assertKnownFields(readBody(req), []);
     return { event: serializeEvent(await publishEvent(app.pool, eventId)) };
+  });
+
+  /** X3: owner only (leads too get 403); hidden events 404 first (AD9). */
+  app.post<{ Params: EventParams }>('/orgs/:orgId/events/:eventId/cancel', async (req) => {
+    const { a, eventId } = await guardEvent(app, req);
+    if (!isOwner(a)) throw new AppError('forbidden', 'Only an owner can cancel an event');
+    assertKnownFields(readBody(req), []);
+    return { event: serializeEvent(await cancelEvent(app.pool, a.orgId, eventId)) };
   });
 
   app.post<{ Params: EventParams }>('/orgs/:orgId/events/:eventId/ticket-types', async (req, reply) => {

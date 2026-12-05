@@ -169,3 +169,25 @@ export function serializeTeam(t: { id: string; org_id: string; name: string; par
     created_at: t.created_at.toISOString(),
   };
 }
+
+/** R1: refund object. */
+export function serializeRefund(r: { id: string; order_id: string; ticket_ids: string[]; amount_cents: number; created_at: Date }) {
+  return {
+    id: r.id,
+    order_id: r.order_id,
+    ticket_ids: r.ticket_ids,
+    amount_cents: r.amount_cents,
+    created_at: r.created_at.toISOString(),
+  };
+}
+
+/** L1: ledger entry object. */
+export function serializeLedgerEntry(e: { id: string; order_id: string; type: string; amount_cents: number; created_at: Date }) {
+  return {
+    id: e.id,
+    order_id: e.order_id,
+    type: e.type,
+    amount_cents: e.amount_cents,
+    created_at: e.created_at.toISOString(),
+  };
+}

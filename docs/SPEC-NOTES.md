@@ -281,17 +281,17 @@ Order status shown as `expired` whenever `status = 'pending' AND expires_at <= n
 
 | ID | Requirement | Status |
 |---|---|---|
-| R1 | `POST /api/orgs/{orgId}/orders/{orderId}/refunds` (owner; staff -> 403; other org's order -> 404) with ticket_ids + Idempotency-Key -> `201 {refund, order}`. | Todo |
-| R2 | Order must be paid or partially_refunded, else 409 invalid_order_state. | Todo |
-| R3 | Amount = sum of price_cents paid. Tickets void. Inventory released (waitlist first). | Todo |
-| R4 | All void -> refunded, else partially_refunded. | Todo |
-| R5 | Empty or duplicate ticket_ids -> 400. Ticket from another order -> 400. Already void -> 409 already_refunded. Checked in -> 409 ticket_checked_in. All 400 checks before any 409. Any failure -> nothing refunded. | Todo |
-| R6 | Idempotent (scope refund, sorted ticket_ids). | Todo |
-| R7 | One refund ledger entry (if amount > 0), fires order.refunded. | Todo |
-| L1 | `GET /api/orgs/{orgId}/ledger` (owner) -> `{items, next_cursor, summary: {gross_cents, refunded_cents, net_cents}}`. Summary covers the whole org. | Todo |
-| L2 | Append-only. Never update or delete. | Todo |
-| L3 | gross = every order ever paid. refunded = every ticket voided by refund or cancellation. net = gross - refunded. Holds under concurrency. | Todo |
-| X3 | `POST .../events/{eventId}/cancel` (owner; staff -> 403). Already cancelled -> 409 event_cancelled. Void all non-void tickets (checked-in and comp too). Refund paid ones: one ledger entry and one order.refunded per affected paid order. Cancel pending orders. Clear the waitlist with no promotions. Set cancelled. Fire event.cancelled. Works on drafts and started events. | Todo |
+| R1 | `POST /api/orgs/{orgId}/orders/{orderId}/refunds` (owner; staff -> 403; other org's order -> 404) with ticket_ids + Idempotency-Key -> `201 {refund, order}`. | Done |
+| R2 | Order must be paid or partially_refunded, else 409 invalid_order_state. | Done |
+| R3 | Amount = sum of price_cents paid. Tickets void. Inventory released (waitlist first). | Done (waitlist promotion lands with Phase 6) |
+| R4 | All void -> refunded, else partially_refunded. | Done |
+| R5 | Empty or duplicate ticket_ids -> 400. Ticket from another order -> 400. Already void -> 409 already_refunded. Checked in -> 409 ticket_checked_in. All 400 checks before any 409. Any failure -> nothing refunded. | Done |
+| R6 | Idempotent (scope refund, sorted ticket_ids). | Done |
+| R7 | One refund ledger entry (if amount > 0), fires order.refunded. | Done (order.refunded fires with Phase 8) |
+| L1 | `GET /api/orgs/{orgId}/ledger` (owner) -> `{items, next_cursor, summary: {gross_cents, refunded_cents, net_cents}}`. Summary covers the whole org. | Done |
+| L2 | Append-only. Never update or delete. | Done (DB trigger) |
+| L3 | gross = every order ever paid. refunded = every ticket voided by refund or cancellation. net = gross - refunded. Holds under concurrency. | Done |
+| X3 | `POST .../events/{eventId}/cancel` (owner; staff -> 403). Already cancelled -> 409 event_cancelled. Void all non-void tickets (checked-in and comp too). Refund paid ones: one ledger entry and one order.refunded per affected paid order. Cancel pending orders. Clear the waitlist with no promotions. Set cancelled. Fire event.cancelled. Works on drafts and started events. | Done (event.cancelled and order.refunded fire with Phase 8) |
 
 **GOTCHAS**
 - **Cancel lock:** lock event `FOR UPDATE` first. Orders, pay, check-in take `FOR KEY SHARE` on the event, so nothing races cancellation.
@@ -444,7 +444,7 @@ Source: Addendum A text (Dec 5, 2026), received in the session; the committed SP
 | AD8 | `src/services/access.ts`: isOwner, coveredTeamIds (teams the user belongs to plus descendants, recursive CTE), canSeeEvent, leadsEvent, and a SQL fragment for event lists. Owner: everything. Staff in no team: everything. Staff in teams: team_id IS NULL OR team_id in the covered set. leadsEvent is false for team_id NULL. | Done |
 | AD9 | Every route that takes an event or something inside it returns 404 when the caller can't see the event (orders, pay and cancel by staff, tickets, check-in, attendees, CSV, covers). Buyers and public routes unaffected. | Done for built routes (events, ticket types, orders, pay, cancel); check-in, attendees, CSV, covers come with Phases 7, 9, 10 |
 | AD10 | Lists filtered by the same rule: org events, org orders, attendees, CSV export, ledger. | Done for org events and org orders; attendees, CSV export, ledger come with Phases 5, 7 |
-| AD11 | Leads may refund and view the ledger (entries and summary limited to events they lead) for events they lead; staff who don't lead the event still get 403. | Todo (Phase 5 not built) |
+| AD11 | Leads may refund and view the ledger (entries and summary limited to events they lead) for events they lead; staff who don't lead the event still get 403. | Done (refunds, ledger and summary scoped to led events; event cancel stays owner-only) |
 | AD12 | Webhooks: created_by and scope (owner or lead) fixed at creation; owner webhooks get everything; lead webhooks only get events the creator leads at fire time; leads list, delete and see deliveries only for their own webhooks (others 404). | Todo (Phase 8 not built) |
 
 **GOTCHAS**
@@ -468,6 +468,7 @@ When an addendum drops: log it below, then `/hk-change <text>`. The agent must: 
 
 | Time (ET) | Change | IDs |
 |---|---|---|
+| 13:31 | Phase 5: refunds (POST /orgs/{orgId}/orders/{orderId}/refunds), ledger with summary, event cancellation. Lead refunds and lead-scoped ledger (AD11). D61-D65. Webhook firing (order.refunded, event.cancelled) waits for Phase 8; waitlist promotion waits for Phase 6 | R1-R7, L1-L3, X3, AD11 |
 | 13:24 | Addendum A review fixes: event/team lock order no longer deadlocks with order creation (D58), team rights re-checked under the org lock (D59), malformed team and user ids are 404 not 500 (D60). Tests in tests/integration/team-races.test.ts | AD5, AD2, AD3, AD6 |
 | 13:12 | Addendum A (teams) built for existing phases: migration 003 (teams, team_memberships, events.team_id), access.ts as the single visibility rule, team and team-member routes, tree constraints under the org lock, event team_id rules, org-removal cleanup, hidden events 404 on event, ticket-type and order routes, org event and order lists filtered. D51-D57. Unbuilt phases annotated | AD1-AD10 |
 | 12:59 | hk-reviewer fixes: HIGH oversell at the expiry deadline fixed (pay and cancel share-lock ticket types before the order and read the clock after the locks, D50); missing card_number is invalid_card; ARCHITECTURE.md now names the real modules (consumedSql, expiry sweeper, lazy release). Note: remaining(), expireOverdue() and releaseInventoryAndPromoteWaitlist() named in this file's section 2 and Phase 4 GOTCHAS do not exist; release is lazy via consumedSql | P1, P2, X1, X2 |
