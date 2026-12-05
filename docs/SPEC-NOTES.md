@@ -402,7 +402,7 @@ GOTCHA: same locking as orders (ticket types by id, expire holds first) in one t
 | N4 | Root README.md: architecture, how to run tests, known limitations. | Done (README.md: summary, quick start, API table, tests, structure, limits) |
 | N5 | Root HARNESS.md describes the agent setup and where harness files live. Files committed. | Done (root HARNESS.md; harness files in .claude/, CLAUDE.md, scripts/) |
 | N6 | Root DECISIONS.md complete. | Done (D1-D94) |
-| N7 | `docker compose down -v && docker compose up --build` -> health 200 in < 60 s. Restart keeps data. Repo public. Emailed. | Todo |
+| N7 | `docker compose down -v && docker compose up --build` -> health 200 in < 60 s. Restart keeps data. Repo public. Emailed. | Done except the email (hk-ship on 7030cd0: fresh clone healthy in 10 s, smoke 25/25, restart keeps data, repo public) |
 
 ### Must-pass checks before final push
 
@@ -626,6 +626,7 @@ When an addendum drops: log it below, then `/hk-change <text>`. The agent must: 
 
 | Time (ET) | Change | IDs |
 |---|---|---|
+| 15:52 | /hk-ship from a fresh clone of 7030cd0: `docker compose up --build` healthy in 10 s, 25 smoke checks pass, data survives `docker compose restart`, `down -v` clean, 374/374 tests, repo public. Submission email still to send | N7 |
 | 15:44 | Docs pass: README (API table with auth, request, responses and errors; project structure; links), ARCHITECTURE (current component diagram, data model incl. teams and covers, key decisions, change requests, known limits), HARNESS.md moved to the repo root and expanded, SPEC-NOTES requirement → tests table and Assumptions. N4-N6 Done | N4, N5, N6 |
 | 15:40 | Load pass: autocannon 50 clients x 15 s on public list/detail, order detail, org orders, attendees (+?q=), ledger: p99 14-44 ms, 0 non-2xx; order creation p95 189 ms, 5,602 x 201, DB consistent. All must-pass checks (concurrency, security, Addendum A) pass against Docker. LOAD-1: missing index on webhook_deliveries.webhook_event_id made webhook DELETE O(n^2) (10k events: 5,572 ms -> 86 ms); migration 006. D94 | N1-N3, LOAD-1 |
 | 15:31 | Security pass: 2,132-request attacker fuzz across all routes (field fuzz, SQLi, XSS, malformed and foreign IDs, auth and IDOR, mass assignment, traversal, leakage) found no 500s or leaks. Fixed SEC-1 (IPv4-compatible IPv6 and Azure metadata passed the SSRF check), SEC-2 (security headers on every response, no-store for authenticated ones), SEC-3 (request timeout actually enforced: 408 after 30 s). SEC-4 regression tests. ARCHITECTURE Security section. D93 | SEC-1..4, H9 |
