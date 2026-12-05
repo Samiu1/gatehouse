@@ -358,3 +358,7 @@ The tests hammer this part with concurrent requests. Overselling a ticket type e
 | Speed | 10 | Earlier final commits score higher. Only awarded if you pass at least 80% of the hidden tests. |
 
 Ties are broken by security score. Results are announced within a week of the event.
+
+
+---
+
