@@ -13,6 +13,7 @@ import {
   type StoredResponse,
 } from '../services/idempotency.js';
 import { createOrder, mergeLines, validateLines, type OrderLine } from '../services/orders.js';
+import { promoteWaiting } from '../services/waitlist.js';
 import {
   cancelOrder,
   DECLINE_CARD,
@@ -80,6 +81,9 @@ export async function orderRoutes(app: FastifyInstance): Promise<void> {
       throw new AppError('not_found', 'Not found');
     }
     const { lines, key, hash } = parseRequest(req, eventId as string);
+    // W6: commit waitlist promotions first, so they stand even if this order is then sold_out.
+    const ticketTypeIds = lines.map((l) => l.ticket_type_id);
+    await promoteWaiting(app.pool, app.config.orderHoldSeconds, { skipLocked: false, ticketTypeIds });
     const result = await withTx(app.pool, (tx) =>
       withIdempotency(
         tx,
@@ -114,7 +118,7 @@ export async function orderRoutes(app: FastifyInstance): Promise<void> {
   app.post<{ Params: { orderId: string } }>('/orders/:orderId/cancel', async (req) => {
     const order = await loadOrderFor(app.pool, req.params.orderId, requireUser(req).id, 'act');
     assertKnownFields(readBody(req), []);
-    return { order: serializeOrder(await cancelOrder(app.pool, order)) };
+    return { order: serializeOrder(await cancelOrder(app.pool, order, app.config.orderHoldSeconds)) };
   });
 }
 

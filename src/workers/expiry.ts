@@ -1,4 +1,5 @@
 import type { Pool } from '../db/pool.js';
+import { promoteWaiting } from '../services/waitlist.js';
 
 const BATCH = 500;
 const INTERVAL_MS = 1000;
@@ -17,13 +18,19 @@ export async function expireOverdueOrders(pool: Pool): Promise<number> {
   return rowCount ?? 0;
 }
 
+/** W4, W5: holds that expire on their own (no request running) promote the next people in line. */
+export function promoteWaitlists(pool: Pool, holdSeconds: number): Promise<number> {
+  return promoteWaiting(pool, holdSeconds, { skipLocked: true });
+}
+
 /** Runs every second; a slow tick is never overlapped by the next. */
-export function startExpirySweeper(pool: Pool, onError: (err: unknown) => void): () => void {
+export function startExpirySweeper(pool: Pool, holdSeconds: number, onError: (err: unknown) => void): () => void {
   let running = false;
   const timer = setInterval(() => {
     if (running) return;
     running = true;
     expireOverdueOrders(pool)
+      .then(() => promoteWaitlists(pool, holdSeconds))
       .catch(onError)
       .finally(() => {
         running = false;

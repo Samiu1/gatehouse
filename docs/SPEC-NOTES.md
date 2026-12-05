@@ -283,7 +283,7 @@ Order status shown as `expired` whenever `status = 'pending' AND expires_at <= n
 |---|---|---|
 | R1 | `POST /api/orgs/{orgId}/orders/{orderId}/refunds` (owner; staff -> 403; other org's order -> 404) with ticket_ids + Idempotency-Key -> `201 {refund, order}`. | Done |
 | R2 | Order must be paid or partially_refunded, else 409 invalid_order_state. | Done |
-| R3 | Amount = sum of price_cents paid. Tickets void. Inventory released (waitlist first). | Done (waitlist promotion lands with Phase 6) |
+| R3 | Amount = sum of price_cents paid. Tickets void. Inventory released (waitlist first). | Done |
 | R4 | All void -> refunded, else partially_refunded. | Done |
 | R5 | Empty or duplicate ticket_ids -> 400. Order not refundable -> 409 invalid_order_state, then ticket from another order -> 400, then already void -> 409 already_refunded, then checked in -> 409 ticket_checked_in (D66). Any failure -> nothing refunded. | Done |
 | R6 | Idempotent (scope refund, sorted ticket_ids). | Done |
@@ -305,12 +305,12 @@ Order status shown as `expired` whenever `status = 'pending' AND expires_at <= n
 
 | ID | Requirement | Status |
 |---|---|---|
-| W1 | `POST /api/events/{eventId}/ticket-types/{ttId}/waitlist` (auth) -> `201 {position}`. Unpublished -> 404. Started -> 409 sales_closed. remaining > 0 -> 409 not_sold_out. Duplicate -> 409 already_on_waitlist. | Todo |
-| W2 | Positions 1-based, FIFO, computed at read time. | Todo |
-| W3 | `DELETE .../waitlist` -> 204 (404 if not on list). `GET .../waitlist/me` -> `200 {position}` (404 if not on list). | Todo |
-| W4 | Each released unit promotes the first person in the same transaction: remove entry, create 1-ticket pending order with ORDER_HOLD_SECONDS (paid plus ticket if price 0), fire waitlist.promoted (plus order.paid if free). | Todo |
-| W5 | A promoted order that expires or is cancelled promotes the next person (same helper). | Todo |
-| W6 | Public sale only gets units when the waitlist is empty. Promotion only while the event is published and not started. | Todo |
+| W1 | `POST /api/events/{eventId}/ticket-types/{ttId}/waitlist` (auth) -> `201 {position}`. Unpublished -> 404. Started -> 409 sales_closed. remaining > 0 -> 409 not_sold_out. Duplicate -> 409 already_on_waitlist. | Done |
+| W2 | Positions 1-based, FIFO, computed at read time. | Done |
+| W3 | `DELETE .../waitlist` -> 204 (404 if not on list). `GET .../waitlist/me` -> `200 {position}` (404 if not on list). | Done |
+| W4 | Each released unit promotes the first person in the same transaction: remove entry, create 1-ticket pending order with ORDER_HOLD_SECONDS (paid plus ticket if price 0), fire waitlist.promoted (plus order.paid if free). | Done (waitlist.promoted and order.paid fire with Phase 8) |
+| W5 | A promoted order that expires or is cancelled promotes the next person (same helper). | Done |
+| W6 | Public sale only gets units when the waitlist is empty. Promotion only while the event is published and not started. | Done |
 
 **GOTCHAS**
 - Position: `COUNT(*) + 1 WHERE ticket_type_id = $1 AND (created_at, seq) < (mine)`.
@@ -468,6 +468,7 @@ When an addendum drops: log it below, then `/hk-change <text>`. The agent must: 
 
 | Time (ET) | Change | IDs |
 |---|---|---|
+| 13:49 | Phase 6: waitlist join/leave/position and promotion on every release (order cancel, refund, expiry sweeper, and before any public order). Order cancel and refund now lock ticket types FOR UPDATE. D69-D72 | W1-W6, R3, X2 |
 | 13:42 | Phase 5 review fixes: invalid_order_state before the ticket-in-order 400 (D66), refund and cancel role re-checked under the event lock (D67), ledger entries carry org_id (D68) | R2, R5, R1, X3, L1 |
 | 13:31 | Phase 5: refunds (POST /orgs/{orgId}/orders/{orderId}/refunds), ledger with summary, event cancellation. Lead refunds and lead-scoped ledger (AD11). D61-D65. Webhook firing (order.refunded, event.cancelled) waits for Phase 8; waitlist promotion waits for Phase 6 | R1-R7, L1-L3, X3, AD11 |
 | 13:24 | Addendum A review fixes: event/team lock order no longer deadlocks with order creation (D58), team rights re-checked under the org lock (D59), malformed team and user ids are 404 not 500 (D60). Tests in tests/integration/team-races.test.ts | AD5, AD2, AD3, AD6 |

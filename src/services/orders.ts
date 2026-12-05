@@ -4,6 +4,7 @@ import { AppError } from '../http/errors.js';
 import type { OrderShape, TicketShape } from '../http/serializers.js';
 import { newId } from '../ids.js';
 import { consumedSql } from './inventory.js';
+import { promoteWaitlist } from './waitlist.js';
 
 /** One merged line per ticket type, sorted by id (O4, I2). */
 export interface OrderLine {
@@ -160,12 +161,28 @@ export async function createOrder(
 ): Promise<{ order: OrderShape; tickets: TicketShape[] }> {
   const event = await lockPublishedEvent(tx, input.eventId);
   const byId = await lockTicketTypes(tx, input.eventId, input.lines);
+  // W6: units freed by expired holds go to the waitlist before any public sale.
+  for (const l of input.lines) await promoteWaitlist(tx, l.ticket_type_id, input.holdSeconds);
   await assertOpenAndInStock(tx, event.starts_at, input.lines, byId);
 
   const items = input.lines.map((l) => ({
     ...l,
     unit_price_cents: (byId.get(l.ticket_type_id) as LockedTicketType).price_cents,
   }));
+  return insertOrder(tx, { orgId: event.org_id, eventId: input.eventId, buyer: input.buyer, items, holdSeconds: input.holdSeconds });
+}
+
+/**
+ * Insert an order and its items; a free order is paid at once with its tickets
+ * (O9). Shared by order creation and waitlist promotion (W4). The caller holds
+ * the event (KEY SHARE) and the ticket types (FOR UPDATE).
+ */
+export async function insertOrder(
+  tx: Tx,
+  input: { orgId: string; eventId: string; buyer: Buyer; items: OrderShape['items']; holdSeconds: number },
+): Promise<{ order: OrderShape; tickets: TicketShape[] }> {
+  const { items } = input;
+  const event = { org_id: input.orgId };
   const total = items.reduce((sum, i) => sum + i.quantity * i.unit_price_cents, 0);
   const orderId = newId();
   const { rows } = await tx.query<Omit<OrderShape, 'items'>>(

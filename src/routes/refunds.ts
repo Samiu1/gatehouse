@@ -62,6 +62,7 @@ export async function refundRoutes(app: FastifyInstance): Promise<void> {
         async () => {
           const done = await refundTickets(tx, order, ticketIds, async () =>
             assertMayRefund(tx, await loadAccess(tx, a.orgId, user.id), order.event_id),
+          app.config.orderHoldSeconds,
           );
           const body = JSON.stringify({ refund: serializeRefund(done.refund), order: serializeOrder(done.order) });
           return { status: 201, body };

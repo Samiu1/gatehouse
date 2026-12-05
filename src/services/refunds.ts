@@ -1,6 +1,7 @@
 import type { Pool, Tx } from '../db/pool.js';
 import { AppError } from '../http/errors.js';
 import { isId, newId } from '../ids.js';
+import { promoteWaitlist } from './waitlist.js';
 import { attachItems, findOrder, ORDER_COLS, type OrderRow } from './orderQueries.js';
 
 export interface RefundRow {
@@ -15,6 +16,7 @@ interface LockedTicket {
   id: string;
   status: 'valid' | 'checked_in' | 'void';
   price_cents: number;
+  ticket_type_id: string;
 }
 
 const REFUNDABLE = ['paid', 'partially_refunded'];
@@ -42,9 +44,15 @@ export async function validateRefundTickets(db: Pool | Tx, orderId: string, tick
  */
 async function lockForRefund(tx: Tx, order: OrderRow): Promise<{ order: OrderRow; tickets: LockedTicket[] }> {
   await tx.query('SELECT 1 FROM events WHERE id = $1 FOR KEY SHARE', [order.event_id]);
+  // W4: released units promote the waitlist, which needs the ticket types FOR UPDATE (before the order).
+  await tx.query(
+    `SELECT 1 FROM ticket_types WHERE id IN (SELECT ticket_type_id FROM order_items WHERE order_id = $1)
+      ORDER BY id COLLATE "C" FOR UPDATE`,
+    [order.id],
+  );
   const locked = (await findOrder(tx, order.id, 'FOR UPDATE')) as OrderRow;
   const { rows } = await tx.query<LockedTicket>(
-    'SELECT id, status, price_cents FROM tickets WHERE order_id = $1 ORDER BY id COLLATE "C" FOR UPDATE',
+    'SELECT id, status, price_cents, ticket_type_id FROM tickets WHERE order_id = $1 ORDER BY id COLLATE "C" FOR UPDATE',
     [order.id],
   );
   return { order: locked, tickets: rows };
@@ -70,7 +78,13 @@ function checkRefund(order: OrderRow, tickets: LockedTicket[], ticketIds: string
 }
 
 /** R1-R4, R7: void the tickets, record the refund, one refund ledger entry if the amount is above 0. */
-export async function refundTickets(tx: Tx, order: OrderRow, ticketIds: string[], authorize: () => Promise<void>) {
+export async function refundTickets(
+  tx: Tx,
+  order: OrderRow,
+  ticketIds: string[],
+  authorize: () => Promise<void>,
+  holdSeconds: number,
+) {
   const locked = await lockForRefund(tx, order);
   await authorize();
   const chosen = checkRefund(locked.order, locked.tickets, ticketIds);
@@ -92,6 +106,7 @@ export async function refundTickets(tx: Tx, order: OrderRow, ticketIds: string[]
       [newId(), order.org_id, order.id, amount],
     );
   }
+  for (const ttId of new Set(chosen.map((t) => t.ticket_type_id))) await promoteWaitlist(tx, ttId, holdSeconds);
   const [updated] = await attachItems(tx, rows);
   return { refund: refund.rows[0] as RefundRow, order: updated! };
 }

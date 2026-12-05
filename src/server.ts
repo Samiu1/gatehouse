@@ -11,7 +11,7 @@ async function main(): Promise<void> {
   await migrate(pool);
   const app = await buildApp({ pool, config });
   await app.listen({ host: '0.0.0.0', port: config.port });
-  const stopSweeper = startExpirySweeper(pool, (err) => app.log.error({ err }, 'expiry sweep failed'));
+  const stopSweeper = startExpirySweeper(pool, config.orderHoldSeconds, (err) => app.log.error({ err }, 'expiry sweep failed'));
 
   const shutdown = async (): Promise<void> => {
     stopSweeper();
