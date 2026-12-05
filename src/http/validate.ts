@@ -56,3 +56,12 @@ export function readBody(req: FastifyRequest): Record<string, unknown> {
   }
   return body;
 }
+
+/** D33: any body field the route does not define is a 400, not silently ignored. */
+export function assertKnownFields(body: Record<string, unknown>, allowed: readonly string[]): void {
+  for (const key of Object.keys(body)) {
+    if (!allowed.includes(key)) {
+      throw new AppError('validation_error', `Unknown field: ${key.slice(0, 100)}`);
+    }
+  }
+}

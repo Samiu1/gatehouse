@@ -151,7 +151,7 @@ Order status shown as `expired` whenever `status = 'pending' AND expires_at <= n
 | C3 | `GET /api/health` returns `200 {"status":"ok"}` only after migrations finish and `SELECT 1` succeeds. Ready within 60 s. | Done |
 | C4 | Compose sets `ORDER_HOLD_SECONDS=600`, `WEBHOOK_RETRY_BASE_SECONDS=2`, `WEBHOOK_ALLOWED_HOSTS=` (empty), DB vars, `CURSOR_SECRET`. No hardcoded credentials in code. | Done |
 | C5 | Every non-2xx uses the error format with spec codes, including unknown routes (404), framework errors and crashes. | Done |
-| C6 | Malformed JSON, wrong types, huge strings, unexpected fields never cause 500. Unexpected fields are ignored. JSON body limit 1 MB (413). | Done |
+| C6 | Malformed JSON, wrong types, huge strings, unexpected fields never cause 500. Unknown body fields return 400 validation_error (D33). JSON body limit 1 MB (413). | Done |
 | C7 | Money in integer cents. Timestamps end in `Z` via `toISOString()`. | Done |
 | C8 | Opaque random text IDs. Unknown or malformed path IDs return 404, never a cast error. | Done |
 | C9 | Lists: `limit` default 50, over 100 clamped to 100, under 1 or non-integer is 400. Signed `cursor`; forged or other-endpoint cursor is 400. `{items, next_cursor}`, oldest first. | Done |
@@ -434,4 +434,5 @@ When an addendum drops: log it below, then `/hk-change <text>`. The agent must: 
 
 | Time (ET) | Change | IDs |
 |---|---|---|
+| 11:45 | C6 changed to match SPEC.md: unknown body fields now 400, not ignored (D33). D22 kept after review | C6 |
 | 11:30 | Phase 0 skeleton landed; C10, C11 enforced per route as routes land | C1-C9, C12 |

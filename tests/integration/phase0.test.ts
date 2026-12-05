@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { AppError } from '../../src/http/errors.js';
-import { readBody } from '../../src/http/validate.js';
+import { assertKnownFields, readBody } from '../../src/http/validate.js';
 import { migrate } from '../../src/db/migrate.js';
 import { createPool } from '../../src/db/pool.js';
 import { closeTestPool, makeApp, testPool } from '../helpers/app.js';
@@ -13,6 +13,11 @@ beforeAll(async () => {
     setup: (a) => {
       // Test-only routes that model the real handler shape: guard, then readBody().
       a.post('/api/__echo', async (req) => ({ body: readBody(req) }));
+      a.post('/api/__strict', async (req) => {
+        const body = readBody(req);
+        assertKnownFields(body, ['name', 'slug']);
+        return { body };
+      });
       a.post('/api/__guarded', async (req) => {
         throw new AppError('forbidden', 'nope');
         readBody(req);
@@ -130,6 +135,21 @@ describe('C6 body handling', () => {
     const res = await app.inject({ method: 'POST', url: '/api/__echo', headers: json, payload });
     expect(res.statusCode).toBe(413);
     expect(res.json().error.code).toBe('payload_too_large');
+  });
+
+  it('C6: unknown body fields are rejected with 400 validation_error (D33)', async () => {
+    const res = await app.inject({
+      method: 'POST', url: '/api/__strict', headers: json, payload: '{"name":"a","role":"owner"}',
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toEqual({ code: 'validation_error', message: 'Unknown field: role' });
+  });
+
+  it('C6: only known fields (all optional at this layer) pass', async () => {
+    const ok = await app.inject({ method: 'POST', url: '/api/__strict', headers: json, payload: '{"slug":"x"}' });
+    expect(ok.statusCode).toBe(200);
+    const empty = await app.inject({ method: 'POST', url: '/api/__strict' });
+    expect(empty.statusCode).toBe(200);
   });
 
   it('C6: __proto__ keys are stripped', async () => {
