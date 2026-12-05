@@ -42,3 +42,22 @@ export async function seedTenant() {
 export async function setStatus(eventId: string, status: 'draft' | 'published' | 'cancelled') {
   await testPool().query('UPDATE events SET status = $2 WHERE id = $1', [eventId, status]);
 }
+
+/** A published event with the given ticket types, created through the API. */
+export async function seedPublishedEvent(
+  getApp: () => FastifyInstance,
+  ticketTypes: Record<string, unknown>[] = [TICKET_BODY],
+  eventOver: Record<string, unknown> = {},
+) {
+  const call = caller(getApp);
+  const t = await seedTenant();
+  const event = (await call('POST', t.base, t.owner, { ...EVENT_BODY, ...eventOver })).json().event;
+  const tts: { id: string; price_cents: number }[] = [];
+  for (const body of ticketTypes) {
+    const res = await call('POST', `${t.base}/${event.id}/ticket-types`, t.owner, { ...TICKET_BODY, ...body });
+    if (res.statusCode !== 201) throw new Error(res.body);
+    tts.push(res.json().ticket_type);
+  }
+  await call('POST', `${t.base}/${event.id}/publish`, t.owner);
+  return { ...t, event, tts };
+}

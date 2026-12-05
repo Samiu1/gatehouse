@@ -244,20 +244,20 @@ Order status shown as `expired` whenever `status = 'pending' AND expires_at <= n
 
 | ID | Requirement | Status |
 |---|---|---|
-| O1 | `POST /api/events/{eventId}/orders` (auth) with `items` + `Idempotency-Key` -> `201 {order, tickets}`. | Todo |
-| O2 | Published events only. Draft, cancelled, unknown -> 404. | Todo |
-| O3 | Ticket type not in this event -> 400. Empty items, non-integer or non-positive quantity -> 400. | Todo |
-| O4 | Merge lines per ticket type. Merged total > max_per_order -> 400 max_per_order_exceeded. | Todo |
-| O5 | Outside `[sales_start, min(sales_end, starts_at))` -> 409 sales_closed. Checked before sold_out. | Todo |
-| O6 | All or nothing. Any line short -> 409 sold_out, nothing held. | Todo |
-| O7 | Never oversell. | Todo |
-| O8 | Total > 0: pending, holds for ORDER_HOLD_SECONDS, `expires_at`, `tickets: []`. | Todo |
-| O9 | Total 0: paid immediately, tickets issued, no ledger entry, fires order.paid. | Todo |
-| I1 | Key required, `^[\x20-\x7E]{1,255}$`, else 400. Per user, kept 24 h or more. | Todo |
-| I2 | Same key, same normalized body (lines merged and sorted, plus event id) -> original status and body, nothing new created. | Todo |
-| I3 | Same key, different body -> 409 idempotency_conflict. | Todo |
-| I4 | Failed requests (any 4xx including sold_out) don't consume the key. | Todo |
-| I5 | Concurrent same key -> exactly one order. | Todo |
+| O1 | `POST /api/events/{eventId}/orders` (auth) with `items` + `Idempotency-Key` -> `201 {order, tickets}`. | Done |
+| O2 | Published events only. Draft, cancelled, unknown -> 404. | Done |
+| O3 | Ticket type not in this event -> 400. Empty items, non-integer or non-positive quantity -> 400. | Done |
+| O4 | Merge lines per ticket type. Merged total > max_per_order -> 400 max_per_order_exceeded. | Done |
+| O5 | Outside `[sales_start, min(sales_end, starts_at))` -> 409 sales_closed. Checked before sold_out. | Done |
+| O6 | All or nothing. Any line short -> 409 sold_out, nothing held. | Done |
+| O7 | Never oversell. | Done |
+| O8 | Total > 0: pending, holds for ORDER_HOLD_SECONDS, `expires_at`, `tickets: []`. | Done |
+| O9 | Total 0: paid immediately, tickets issued, no ledger entry, fires order.paid. | Done (order.paid webhook lands with W1-W6) |
+| I1 | Key required, `^[\x20-\x7E]{1,255}$`, else 400. Per user, kept 24 h or more. | Done |
+| I2 | Same key, same normalized body (lines merged and sorted, plus event id) -> original status and body, nothing new created. | Done |
+| I3 | Same key, different body -> 409 idempotency_conflict. | Done |
+| I4 | Failed requests (any 4xx including sold_out) don't consume the key. | Done |
+| I5 | Concurrent same key -> exactly one order. | Done |
 | P1 | `POST /api/orders/{orderId}/pay` (buyer) with card_number. `4242424242424242` -> `200 {order, tickets}`. `4000000000000002` -> 402 payment_declined, stays pending. Else 400 invalid_card. | Todo |
 | P2 | Not pending or past expires_at -> 409 invalid_order_state. Concurrent pay never charges twice. | Todo |
 | P3 | Success: one payment ledger entry for total_cents, one ticket per unit with price_cents snapshot, fires order.paid. | Todo |
@@ -434,6 +434,7 @@ When an addendum drops: log it below, then `/hk-change <text>`. The agent must: 
 
 | Time (ET) | Change | IDs |
 |---|---|---|
+| 12:36 | Orders and idempotency landed. Insert-first key in the order transaction; replay bodies stored as text (migration 002) so they match byte for byte. Lock order event (KEY SHARE) then ticket types by id; stock read after the locks. Ticket-type and max_per_order checks run after the key lookup (D45). Quantity-edit vs order race tested. order.paid for free orders waits for the webhook outbox | O1-O9, I1-I5, T5 |
 | 12:29 | hk-reviewer fixes: years capped at 9998 so UTC output keeps its format; time zones stored in canonical casing (D44); added Lord_Howe/Sydney DST, limit clamp, concurrent publish and concurrent quantity PATCH tests. Note: T5 race also needs the Phase 4 order path to lock ticket types FOR UPDATE and re-read quantity after the lock | E2, E3, E4, E5, E9, T5 |
 | 12:19 | Events and ticket types landed (luxon for zones). Description optional (D40); sales times need Z or +00:00, null clears (D41); NUL in text fields is 400, long or NUL login emails no longer 500 (D42); public `?org` rules (D43) | E1-E12, T1-T6 |
 | 12:13 | hk-reviewer fixes: org list ordered by org creation (D39 replaces D37); add-member runs under the org lock with an owner re-check; insert and read are one statement (no 500 on a concurrent removal) | M3, M6 |

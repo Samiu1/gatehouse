@@ -95,3 +95,64 @@ export function serializeTicketType(t: {
     created_at: t.created_at.toISOString(),
   };
 }
+
+export interface OrderShape {
+  id: string;
+  user_id: string;
+  event_id: string;
+  items: { ticket_type_id: string; quantity: number; unit_price_cents: number }[];
+  total_cents: number;
+  status: string;
+  expires_at: Date | null;
+  card_last4: string | null;
+  created_at: Date;
+}
+
+/** O8, X1: a pending order past expires_at is shown as expired even before the sweeper runs. */
+export function serializeOrder(o: OrderShape, now: Date = new Date()) {
+  const expired = o.status === 'pending' && o.expires_at !== null && o.expires_at <= now;
+  return {
+    id: o.id,
+    user_id: o.user_id,
+    event_id: o.event_id,
+    items: o.items.map((i) => ({
+      ticket_type_id: i.ticket_type_id,
+      quantity: i.quantity,
+      unit_price_cents: i.unit_price_cents,
+    })),
+    total_cents: o.total_cents,
+    status: expired ? 'expired' : o.status,
+    expires_at: isoOrNull(o.expires_at),
+    card_last4: o.card_last4,
+    created_at: o.created_at.toISOString(),
+  };
+}
+
+export interface TicketShape {
+  id: string;
+  order_id: string | null;
+  event_id: string;
+  ticket_type_id: string;
+  holder_email: string;
+  holder_name: string;
+  code: string;
+  status: string;
+  checked_in_at: Date | null;
+  created_at: Date;
+}
+
+/** P5, D20: codes appear only where the holder or buyer sees them; never in webhooks. */
+export function serializeTicket(t: TicketShape) {
+  return {
+    id: t.id,
+    order_id: t.order_id,
+    event_id: t.event_id,
+    ticket_type_id: t.ticket_type_id,
+    holder_email: t.holder_email,
+    holder_name: t.holder_name,
+    code: t.code,
+    status: t.status,
+    checked_in_at: isoOrNull(t.checked_in_at),
+    created_at: t.created_at.toISOString(),
+  };
+}
