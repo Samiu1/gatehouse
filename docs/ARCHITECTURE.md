@@ -1,0 +1,76 @@
+# Architecture
+
+## Overview
+Gatehouse is a single Fastify app (Node 20, TypeScript) backed by PostgreSQL 16. It serves every route under `/api` on port 8080. Route plugins stay thin. Business rules live in services. Every JSON shape is built in one serializer module. Correctness under load comes from Postgres row locks taken in one fixed order, one transaction per invariant. Two in-process workers handle hold expiry and webhook delivery. Webhook events go through an outbox, so they are written in the same transaction as the change that fires them. Data access is plain SQL through a `pg` pool, with no ORM.
+
+## Components
+```mermaid
+flowchart LR
+  Client([HTTP client]) -->|":8080 /api"| Auth
+
+  subgraph App["app container (Fastify)"]
+    Auth["onRequest: auth.ts<br/>bearer -> session (401)"] --> Guards["guards.ts<br/>parent chain + tenant (404)<br/>role / owner (403)"]
+    Guards --> Validate["validate.ts<br/>body, query, headers (400/413)"]
+    Validate --> Routes["routes/*<br/>thin plugins"]
+    Routes --> Services["services/<br/>inventory, idempotency, webhooks"]
+    Routes --> Ser["serializers.ts<br/>only JSON shape builder"]
+    Services --> Pool["db/pool.ts<br/>pg.Pool + withTx"]
+    Expiry["workers/expiry.ts<br/>sweep every 1-2 s"] --> Services
+    WH["workers/webhooks.ts<br/>outbox, SKIP LOCKED"] --> Pool
+    Migrate["db/migrate.ts<br/>runs before health = ok"] --> Pool
+  end
+
+  Pool --> DB[("db container<br/>Postgres 16")]
+  WH -->|"SSRF check + DNS-pinned undici<br/>5 s timeout, no redirects"| Receiver([Webhook receiver])
+```
+
+## Module layout
+| Path | Responsibility |
+|---|---|
+| `src/config.ts` | Env only: `PORT`, `DATABASE_URL`, `CURSOR_SECRET`, `ORDER_HOLD_SECONDS`, `WEBHOOK_RETRY_BASE_SECONDS`, `WEBHOOK_ALLOWED_HOSTS` |
+| `src/db/pool.ts`, `migrate.ts` | Pool, `withTx(fn)`, forward-only `migrations/*.sql` tracked in `schema_migrations` |
+| `src/http/errors.ts` | `AppError` + exact status/code registry |
+| `src/http/pagination.ts` | HMAC-signed keyset cursors, scoped per endpoint and parent ids |
+| `src/http/auth.ts`, `guards.ts`, `validate.ts` | The 401 -> 404 -> 403 -> 400 pipeline |
+| `src/http/serializers.ts` | Every API and webhook payload, snake_case, `toISOString()` dates |
+| `src/services/inventory.ts` | `remaining()`, `expireOverdue()`, `releaseInventoryAndPromoteWaitlist()` |
+| `src/services/idempotency.ts` | Insert-first replay engine |
+| `src/services/webhooks.ts` | Outbox writer, SSRF checks, pinned delivery |
+| `tests/` | `helpers`, `integration`, `concurrency` |
+
+## Invariants (never violate)
+1. **Error pipeline:** 401 auth -> 404 resource / parent chain / tenant -> 403 role or ownership -> 400/413 validation -> 409 state -> 402 payment.
+2. **Parent-chain scoping:** nested routes check the full chain in SQL (`tt.event_id = event.id AND event.org_id = org.id`). Mismatch is 404, never 403.
+3. **Global lock order:** orgs -> events -> ticket_types (by id) -> orders (by id) -> tickets (by id) -> waitlist_entries. This order prevents deadlocks.
+4. **Inventory equation:** `consumed = tickets(valid, checked_in) + qty of pending orders with expires_at > now()`; `remaining = max(0, quantity - consumed)`.
+5. **One release engine:** expiry, order cancel and refunds all call `releaseInventoryAndPromoteWaitlist(tx, ...)` in the same transaction. Event cancellation releases without promoting.
+
+## Data model
+Opaque IDs: 16 random bytes, base64url, stored as TEXT. Each paginated table has a `seq BIGSERIAL` tie-breaker for `(created_at, seq)` keyset pagination.
+
+| Domain | Tables | Notable constraints and indexes |
+|---|---|---|
+| Identity | `users`, `sessions`, `login_attempts` | UNIQUE(email_lower); sessions keyed by token SHA-256; (email_lower, created_at) for the rate limit |
+| Tenancy | `orgs`, `memberships` | UNIQUE(slug); PK(org_id, user_id); role CHECK owner/staff |
+| Catalog | `events`, `event_covers`, `ticket_types` | status CHECK draft/published/cancelled; partial index on published; cover bytes in their own table |
+| Sales | `orders`, `order_items`, `tickets`, `waitlist_entries` | partial (expires_at) WHERE pending; UNIQUE ticket code; partial (ticket_type_id) WHERE valid/checked_in; UNIQUE(ticket_type_id, user_id) |
+| Money | `refunds`, `ledger_entries` | Append-only ledger, type CHECK payment/refund; (org_id, type) INCLUDE amount_cents for the summary |
+| Idempotency | `idempotency_keys` | PK(user_id, scope, key) is the concurrency guard |
+| Webhooks | `webhooks`, `webhook_events`, `webhook_deliveries` | Outbox partial (next_attempt_at) WHERE pending; CASCADE from webhook |
+
+Full column list: `docs/SPEC-NOTES.md` §3.
+
+## Errors and response shapes
+- Every non-2xx: `{"error":{"code":"<code>","message":"<detail>"}}`. Codes are fixed per status in `errors.ts` (SPEC-NOTES §4).
+- Never 415, 422 or 500 for client errors. Fastify 415 -> 400 `validation_error`. Body over 1 MB -> 413 `payload_too_large`. Bad JSON is deferred and raised as 400 after the guards.
+- Money in integer cents. Timestamps end in `Z`. Ticket codes never appear in attendee lists or webhook payloads.
+- An order shows as `expired` once `expires_at <= now()`, even before the sweeper runs.
+
+## Key tradeoffs
+| Choice | Gain | Cost |
+|---|---|---|
+| Plain SQL, no ORM | Explicit locks and lock order | More hand-written SQL |
+| Row locks over optimistic retries | No oversell, no double pay, simple to reason about | Hot ticket types serialize writes |
+| Lazy expiry + sweeper | Exact behaviour at the deadline | Every read path must apply the `expires_at` rule |
+| Outbox in Postgres | Webhooks never lost or doubled across restarts; API never waits on them | Delivery delay of one worker tick |
+| In-process workers | One container, `docker compose up` only | Workers scale with the app, not separately |
