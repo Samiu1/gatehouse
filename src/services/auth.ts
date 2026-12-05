@@ -3,7 +3,8 @@ import { withTx, type Pool, type Tx } from '../db/pool.js';
 import { hashToken } from '../http/auth.js';
 import { AppError } from '../http/errors.js';
 import { newId } from '../ids.js';
-import { hashPassword, verifyPassword } from './passwords.js';
+import { charCount, EMAIL_MAX } from '../http/validate.js';
+import { hashPassword, PASSWORD_MAX, verifyPassword } from './passwords.js';
 
 export const SESSION_TTL_HOURS = 24;
 export const LOGIN_WINDOW_SECONDS = 60;
@@ -53,43 +54,61 @@ export async function registerUser(
   });
 }
 
-/**
- * Count recent failures and reserve one attempt row under a per-email lock,
- * so concurrent wrong guesses cannot slip past the limit. Returns the row id.
- */
-async function reserveLoginAttempt(pool: Pool, emailLower: string): Promise<number> {
-  return withTx(pool, async (tx) => {
-    await tx.query(`SELECT pg_advisory_xact_lock(hashtext('login:' || $1))`, [emailLower]);
-    const { rows } = await tx.query<{ n: number }>(
-      `SELECT count(*)::int AS n FROM login_attempts
-        WHERE email_lower = $1 AND created_at > now() - make_interval(secs => $2)`,
-      [emailLower, LOGIN_WINDOW_SECONDS],
-    );
-    if ((rows[0]?.n ?? 0) > MAX_LOGIN_FAILURES) {
-      throw new AppError('rate_limited', 'Too many failed logins. Try again later');
-    }
-    const inserted = await tx.query<{ id: number }>(
-      'INSERT INTO login_attempts (email_lower) VALUES ($1) RETURNING id',
-      [emailLower],
-    );
-    return inserted.rows[0]!.id;
-  });
+/** Implausible input can never match a stored account: fail without running scrypt. */
+function isPlausible(emailLower: string, password: string): boolean {
+  return (
+    emailLower.length > 0 &&
+    emailLower.length <= EMAIL_MAX &&
+    password.length > 0 &&
+    password.length <= PASSWORD_MAX * 2 &&
+    charCount(password) <= PASSWORD_MAX
+  );
 }
 
-/** A4/A5: rate limit first, then verify. Success removes the reserved attempt. */
-export async function loginUser(pool: Pool, email: string, password: string): Promise<AuthResult> {
-  const emailLower = email.toLowerCase();
-  const attemptId = await reserveLoginAttempt(pool, emailLower);
-  const { rows } = await pool.query<UserRow & { password_hash: string }>(
+async function checkCredentials(tx: Tx, emailLower: string, password: string): Promise<UserRow | null> {
+  if (!isPlausible(emailLower, password)) return null;
+  const { rows } = await tx.query<UserRow & { password_hash: string }>(
     'SELECT id, email, name, created_at, password_hash FROM users WHERE email_lower = $1',
     [emailLower],
   );
   const row = rows[0];
   const ok = await verifyPassword(password, row?.password_hash ?? null);
-  if (!ok || !row) throw new AppError('unauthenticated', LOGIN_FAILED_MESSAGE);
-  await pool.query('DELETE FROM login_attempts WHERE id = $1', [attemptId]);
+  if (!ok || !row) return null;
   const { password_hash: _omit, ...user } = row;
-  return { user, token: await createSession(pool, row.id) };
+  return user;
+}
+
+/**
+ * A4/A5: one transaction per login, serialized per email by an advisory lock
+ * held through verification. Only failures are recorded, so concurrent
+ * correct logins never count against the limit.
+ */
+export async function loginUser(pool: Pool, email: string, password: string): Promise<AuthResult> {
+  const emailLower = email.toLowerCase();
+  const result = await withTx(pool, async (tx) => {
+    await tx.query(`SELECT pg_advisory_xact_lock(hashtext('login:' || $1))`, [emailLower]);
+    const window = [emailLower, LOGIN_WINDOW_SECONDS];
+    await tx.query(
+      `DELETE FROM login_attempts
+        WHERE email_lower = $1 AND created_at <= now() - make_interval(secs => $2)`,
+      window,
+    );
+    const { rows } = await tx.query<{ n: number }>(
+      'SELECT count(*)::int AS n FROM login_attempts WHERE email_lower = $1',
+      [emailLower],
+    );
+    if ((rows[0]?.n ?? 0) > MAX_LOGIN_FAILURES) {
+      throw new AppError('rate_limited', 'Too many failed logins. Try again later');
+    }
+    const user = await checkCredentials(tx, emailLower, password);
+    if (!user) {
+      await tx.query('INSERT INTO login_attempts (email_lower) VALUES ($1)', [emailLower]);
+      return null;
+    }
+    return { user, token: await createSession(tx, user.id) };
+  });
+  if (!result) throw new AppError('unauthenticated', LOGIN_FAILED_MESSAGE);
+  return result;
 }
 
 /** A6: revoke only the session that made the request. */

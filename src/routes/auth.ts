@@ -1,11 +1,18 @@
 import type { FastifyInstance } from 'fastify';
 import { requireUser } from '../http/auth.js';
 import { serializeUser } from '../http/serializers.js';
-import { assertKnownFields, EMAIL_MAX, readBody, requireEmail, requireString } from '../http/validate.js';
+import {
+  assertKnownFields,
+  readBody,
+  requireEmail,
+  requireString,
+  requireStringField,
+} from '../http/validate.js';
 import { loginUser, registerUser, revokeSession } from '../services/auth.js';
+import { PASSWORD_MAX, PASSWORD_MIN } from '../services/passwords.js';
 
 /** A2: 10 to 1,024 characters, never trimmed. */
-const PASSWORD_RULE = { min: 10, max: 1024 };
+const PASSWORD_RULE = { min: PASSWORD_MIN, max: PASSWORD_MAX };
 
 export async function authRoutes(app: FastifyInstance): Promise<void> {
   app.post('/auth/register', async (req, reply) => {
@@ -22,8 +29,9 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   app.post('/auth/login', async (req) => {
     const body = readBody(req);
     assertKnownFields(body, ['email', 'password']);
-    const email = requireString(body, 'email', { min: 1, max: EMAIL_MAX, trim: true });
-    const password = requireString(body, 'password', { min: 1, max: PASSWORD_RULE.max });
+    // Types are checked (400); any string value that cannot match is a plain 401 (D36).
+    const email = requireStringField(body, 'email').trim();
+    const password = requireStringField(body, 'password');
     const { user, token } = await loginUser(app.pool, email, password);
     return { user: serializeUser(user), token };
   });

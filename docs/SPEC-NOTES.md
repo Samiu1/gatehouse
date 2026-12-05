@@ -434,6 +434,7 @@ When an addendum drops: log it below, then `/hk-change <text>`. The agent must: 
 
 | Time (ET) | Change | IDs |
 |---|---|---|
+| 12:30 | hk-reviewer fixes: concurrent correct logins no longer get 429 (lock held through verify, failures-only recording); implausible login input is 401 not 400; threshold documented (D35, D36) | A4, A5 |
 | 12:10 | Auth landed. Login limit uses a per-email advisory lock to count and reserve an attempt, so concurrent guesses cannot exceed 11 x 401 | A1-A9 |
 | 11:55 | Shared pipeline landed: auth.ts (401), guards.ts membership (404) and role (403), then readBody/assertKnownFields (400). Every new route uses it and gets its own precedence test | C10, C11 |
 | 11:45 | C6 changed to match SPEC.md: unknown body fields now 400, not ignored (D33). D22 kept after review | C6 |

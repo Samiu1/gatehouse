@@ -148,6 +148,24 @@ describe('A4 login', () => {
     }
   });
 
+  it('A4: empty, over-long or implausible credentials are the same 401, not 400', async () => {
+    await register('a@b.co');
+    const cases: [string, string][] = [
+      ['a@b.co', ''],
+      ['a@b.co', 'x'.repeat(1025)],
+      ['a@b.co', 'x'.repeat(200_000)],
+      ['', PASSWORD],
+      [`${'x'.repeat(300)}@b.co`, PASSWORD],
+    ];
+    for (const [email, password] of cases) {
+      const res = await login(email, password);
+      expect(res.statusCode, `${email.length}/${password.length}`).toBe(401);
+      expect(res.json()).toEqual({
+        error: { code: 'unauthenticated', message: 'Invalid email or password' },
+      });
+    }
+  });
+
   it('A4: wrong types, missing fields and unknown fields are 400', async () => {
     for (const body of [{}, { email: 'a@b.co' }, { email: 1, password: 'x' }, { email: 'a@b.co', password: 'x', y: 1 }]) {
       expect((await post('/api/auth/login', body)).statusCode, JSON.stringify(body)).toBe(400);
@@ -184,6 +202,18 @@ describe('A5 login rate limit', () => {
     expect((await login('a@b.co', PASSWORD)).statusCode).toBe(429);
     await testPool().query(`UPDATE login_attempts SET created_at = now() - interval '61 seconds'`);
     expect((await login('a@b.co', PASSWORD)).statusCode).toBe(200);
+  });
+
+  it('A5: 20 concurrent correct logins all return 200 (successes never count)', async () => {
+    await register('a@b.co');
+    const res = await Promise.all(Array.from({ length: 20 }, () => login('a@b.co', PASSWORD)));
+    expect(res.map((r) => r.statusCode)).toEqual(Array(20).fill(200));
+  });
+
+  it('A5: implausible credentials count as failures toward the limit', async () => {
+    await register('a@b.co');
+    for (let i = 0; i < 11; i++) expect((await login('a@b.co', '')).statusCode).toBe(401);
+    expect((await login('a@b.co', PASSWORD)).statusCode).toBe(429);
   });
 
   it('A5: 20 concurrent wrong logins -> exactly 11 x 401 and 9 x 429', async () => {

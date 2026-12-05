@@ -71,6 +71,13 @@ export function charCount(value: string): number {
   return [...value].length;
 }
 
+/** Type check only: any string, no length rule. */
+export function requireStringField(body: Record<string, unknown>, field: string): string {
+  const raw = body[field];
+  if (typeof raw !== 'string') throw new AppError('validation_error', `${field} must be a string`);
+  return raw;
+}
+
 interface StringRule {
   min: number;
   max: number;

@@ -8,6 +8,10 @@ const KEY_LENGTH = 64;
 const SALT_BYTES = 16;
 const MAX_MEM = 64 * 1024 * 1024;
 
+/** A2: passwords are 10 to 1,024 characters. */
+export const PASSWORD_MIN = 10;
+export const PASSWORD_MAX = 1024;
+
 function scrypt(password: string, salt: Buffer, opts: ScryptOptions): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     scryptCb(password.normalize('NFC'), salt, KEY_LENGTH, { ...opts, maxmem: MAX_MEM }, (err, key) =>
