@@ -5,8 +5,10 @@ import { installAuth } from './http/auth.js';
 import { frameworkErrorHandler, installErrorHandling } from './http/errors.js';
 import { installBodyParsers, JSON_BODY_LIMIT } from './http/validate.js';
 import { authRoutes } from './routes/auth.js';
+import { eventRoutes } from './routes/events.js';
 import { healthRoutes } from './routes/health.js';
 import { orgRoutes } from './routes/orgs.js';
+import { publicRoutes } from './routes/public.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -55,5 +57,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   await app.register(healthRoutes, { prefix: '/api' });
   await app.register(authRoutes, { prefix: '/api' });
   await app.register(orgRoutes, { prefix: '/api' });
+  await app.register(eventRoutes, { prefix: '/api' });
+  await app.register(publicRoutes, { prefix: '/api' });
   return app;
 }

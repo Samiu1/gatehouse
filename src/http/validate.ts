@@ -82,6 +82,17 @@ interface StringRule {
   min: number;
   max: number;
   trim?: boolean;
+  /** Only for values that never reach a text column (passwords). */
+  allowNul?: boolean;
+}
+
+/** Strict JSON integer within [min, max]: no floats, numeric strings or booleans (T2). */
+export function requireInt(body: Record<string, unknown>, field: string, min: number, max: number): number {
+  const v = body[field];
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max) {
+    throw new AppError('validation_error', `${field} must be an integer from ${min} to ${max}`);
+  }
+  return v;
 }
 
 /** Required string field with a length range (D6). Trims when asked. */
@@ -91,6 +102,9 @@ export function requireString(body: Record<string, unknown>, field: string, rule
   // A code point is at most 2 UTF-16 units: reject very long input before counting.
   if (raw.length > rule.max * 2 + 64) {
     throw new AppError('validation_error', `${field} must be at most ${rule.max} characters`);
+  }
+  if (!rule.allowNul && raw.includes('\0')) {
+    throw new AppError('validation_error', `${field} must not contain NUL characters`);
   }
   const value = rule.trim ? raw.trim() : raw;
   const n = charCount(value);

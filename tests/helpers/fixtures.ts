@@ -45,3 +45,39 @@ export async function seedOrg(members: { user: TestUser; role: 'owner' | 'staff'
 }
 
 export const bearer = (u: TestUser) => ({ authorization: `Bearer ${u.token}` });
+
+/** Simulate sold tickets (valid, checked_in or void) without the order flow. */
+export async function seedTickets(
+  eventId: string,
+  ticketTypeId: string,
+  count: number,
+  status: 'valid' | 'checked_in' | 'void' = 'valid',
+): Promise<void> {
+  for (let i = 0; i < count; i++) {
+    await testPool().query(
+      `INSERT INTO tickets (id, event_id, ticket_type_id, holder_email, holder_email_lower, holder_name,
+                            price_cents, code, status)
+       VALUES ($1, $2, $3, 'h@example.test', 'h@example.test', 'Holder', 0, $4, $5)`,
+      [newId(), eventId, ticketTypeId, newId(), status],
+    );
+  }
+}
+
+/** Simulate an order holding inventory. A negative expiresInSec means the hold is overdue. */
+export async function seedHold(
+  opts: { orgId: string; eventId: string; ticketTypeId: string; userId: string; quantity: number },
+  expiresInSec = 600,
+  status = 'pending',
+): Promise<void> {
+  const orderId = newId();
+  await testPool().query(
+    `INSERT INTO orders (id, org_id, event_id, user_id, total_cents, status, expires_at)
+     VALUES ($1, $2, $3, $4, 0, $5, now() + make_interval(secs => $6))`,
+    [orderId, opts.orgId, opts.eventId, opts.userId, status, expiresInSec],
+  );
+  await testPool().query(
+    `INSERT INTO order_items (id, order_id, ticket_type_id, quantity, unit_price_cents)
+     VALUES ($1, $2, $3, $4, 0)`,
+    [newId(), orderId, opts.ticketTypeId, opts.quantity],
+  );
+}

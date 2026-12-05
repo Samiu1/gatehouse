@@ -300,3 +300,19 @@ describe('A7/A8/A9 me', () => {
     }
   });
 });
+
+describe('C6 NUL characters', () => {
+  it('C6: a NUL character in register or login input is a client error, never 500', async () => {
+    expect((await register('nul@example.com', PASSWORD, 'a\u0000b')).statusCode).toBe(400);
+    expect((await register('nu\u0000l@example.com')).statusCode).toBe(400);
+    expect((await login('nu\u0000l@example.com', PASSWORD)).statusCode).toBe(401);
+  });
+});
+
+describe('C6 very long login email', () => {
+  it('C6: a very long login email is a 401, never 500', async () => {
+    const { randomBytes } = await import('node:crypto');
+    const huge = `${randomBytes(20_000).toString('base64url')}@example.com`;
+    expect((await login(huge, PASSWORD)).statusCode).toBe(401);
+  });
+});

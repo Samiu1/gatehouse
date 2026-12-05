@@ -214,24 +214,24 @@ Order status shown as `expired` whenever `status = 'pending' AND expires_at <= n
 
 | ID | Requirement | Status |
 |---|---|---|
-| E1 | `POST /api/orgs/{orgId}/events` (owner, staff) with title, description, timezone, starts_at_local, ends_at_local -> `201 {event}`, status draft. Title 1 to 200, description 0 to 5,000. | Todo |
-| E2 | Timezone valid IANA (`IANAZone.isValidZone`), else 400 validation_error. | Todo |
-| E3 | Local format `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$`, no offset. Returned exactly as sent. Response also has UTC `starts_at`, `ends_at`. | Todo |
-| E4 | DST gap (for example `2027-03-14T02:30` in America/Toronto) -> 400 invalid_local_time. | Todo |
-| E5 | DST overlap (`2027-11-07T01:30` in America/Toronto) -> earlier occurrence, `2027-11-07T05:30:00.000Z`. | Todo |
-| E6 | ends_at after starts_at, else 400. | Todo |
-| E7 | `GET .../events` (member) -> paginated, all statuses. `GET .../events/{eventId}` -> `200 {event, ticket_types}`. | Todo |
-| E8 | PATCH changes only sent fields. Re-validate time zone and times on merged values. | Todo |
-| E9 | Publish (owner, staff): no ticket types -> 409 no_ticket_types. Already published -> 200 no-op. | Todo |
-| E10 | Edit, publish, cancel, or ticket type add/edit on a cancelled event -> 409 event_cancelled. | Todo |
-| E11 | `GET /api/events` (public) -> published only. `?org={slug}` filters; unknown slug -> empty list. | Todo |
-| E12 | `GET /api/events/{eventId}` (public) -> published only, else 404. | Todo |
-| T1 | `POST .../ticket-types` (owner, staff) -> `201 {ticket_type}`. Name 1 to 200. | Todo |
-| T2 | Strict integers: price_cents 0 to 100,000,000; quantity 1 to 1,000,000; max_per_order 1 to 1,000, default 10. Floats and numeric strings -> 400. | Todo |
-| T3 | sales_start, sales_end optional UTC timestamps. sales_start >= sales_end -> 400. Sales always close at starts_at. | Todo |
-| T4 | `remaining` from the inventory equation. | Todo |
-| T5 | Lowering quantity below consumed -> 409 quantity_below_sold. | Todo |
-| T6 | No event delete route. | Todo |
+| E1 | `POST /api/orgs/{orgId}/events` (owner, staff) with title, description, timezone, starts_at_local, ends_at_local -> `201 {event}`, status draft. Title 1 to 200, description 0 to 5,000. | Done |
+| E2 | Timezone valid IANA (`IANAZone.isValidZone`), else 400 validation_error. | Done |
+| E3 | Local format `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$`, no offset. Returned exactly as sent. Response also has UTC `starts_at`, `ends_at`. | Done |
+| E4 | DST gap (for example `2027-03-14T02:30` in America/Toronto) -> 400 invalid_local_time. | Done |
+| E5 | DST overlap (`2027-11-07T01:30` in America/Toronto) -> earlier occurrence, `2027-11-07T05:30:00.000Z`. | Done |
+| E6 | ends_at after starts_at, else 400. | Done |
+| E7 | `GET .../events` (member) -> paginated, all statuses. `GET .../events/{eventId}` -> `200 {event, ticket_types}`. | Done |
+| E8 | PATCH changes only sent fields. Re-validate time zone and times on merged values. | Done |
+| E9 | Publish (owner, staff): no ticket types -> 409 no_ticket_types. Already published -> 200 no-op. | Done |
+| E10 | Edit, publish, cancel, or ticket type add/edit on a cancelled event -> 409 event_cancelled. | Done |
+| E11 | `GET /api/events` (public) -> published only. `?org={slug}` filters; unknown slug -> empty list. | Done |
+| E12 | `GET /api/events/{eventId}` (public) -> published only, else 404. | Done |
+| T1 | `POST .../ticket-types` (owner, staff) -> `201 {ticket_type}`. Name 1 to 200. | Done |
+| T2 | Strict integers: price_cents 0 to 100,000,000; quantity 1 to 1,000,000; max_per_order 1 to 1,000, default 10. Floats and numeric strings -> 400. | Done |
+| T3 | sales_start, sales_end optional UTC timestamps. sales_start >= sales_end -> 400. Sales always close at starts_at. | Done |
+| T4 | `remaining` from the inventory equation. | Done |
+| T5 | Lowering quantity below consumed -> 409 quantity_below_sold. | Done |
+| T6 | No event delete route. | Done |
 
 **GOTCHAS**
 - **DST:** `DateTime.fromISO(local, {zone})`. If any of year, month, day, hour, minute, second differ from the input, the time didn't exist -> 400 invalid_local_time. Test both Toronto dates above.
@@ -434,6 +434,7 @@ When an addendum drops: log it below, then `/hk-change <text>`. The agent must: 
 
 | Time (ET) | Change | IDs |
 |---|---|---|
+| 12:19 | Events and ticket types landed (luxon for zones). Description optional (D40); sales times need Z or +00:00, null clears (D41); NUL in text fields is 400, long or NUL login emails no longer 500 (D42); public `?org` rules (D43) | E1-E12, T1-T6 |
 | 12:13 | hk-reviewer fixes: org list ordered by org creation (D39 replaces D37); add-member runs under the org lock with an owner re-check; insert and read are one statement (no 500 on a concurrent removal) | M3, M6 |
 | 12:05 | Orgs and members landed. GET /api/orgs ordered by join time (D37). Member PATCH/DELETE lock the org row and check last_owner before re-checking the caller's role, so mutual demotion gives 200 + 409 (D38) | M1-M10 |
 | 12:30 | hk-reviewer fixes: concurrent correct logins no longer get 429 (lock held through verify, failures-only recording); implausible login input is 401 not 400; threshold documented (D35, D36) | A4, A5 |

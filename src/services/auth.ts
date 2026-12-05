@@ -84,7 +84,9 @@ async function checkCredentials(tx: Tx, emailLower: string, password: string): P
  * correct logins never count against the limit.
  */
 export async function loginUser(pool: Pool, email: string, password: string): Promise<AuthResult> {
-  const emailLower = email.toLowerCase();
+  // Used as a lock and index key: Postgres text cannot hold NUL, and index rows have a size limit.
+  // Anything over EMAIL_MAX stays too long to match an account (D36).
+  const emailLower = email.toLowerCase().replaceAll('\0', '\uFFFD').slice(0, EMAIL_MAX + 1);
   const result = await withTx(pool, async (tx) => {
     await tx.query(`SELECT pg_advisory_xact_lock(hashtext('login:' || $1))`, [emailLower]);
     const window = [emailLower, LOGIN_WINDOW_SECONDS];

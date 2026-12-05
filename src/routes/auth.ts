@@ -12,7 +12,7 @@ import { loginUser, registerUser, revokeSession } from '../services/auth.js';
 import { PASSWORD_MAX, PASSWORD_MIN } from '../services/passwords.js';
 
 /** A2: 10 to 1,024 characters, never trimmed. */
-const PASSWORD_RULE = { min: PASSWORD_MIN, max: PASSWORD_MAX };
+const PASSWORD_RULE = { min: PASSWORD_MIN, max: PASSWORD_MAX, allowNul: true };
 
 export async function authRoutes(app: FastifyInstance): Promise<void> {
   app.post('/auth/register', async (req, reply) => {
