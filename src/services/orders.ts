@@ -5,6 +5,8 @@ import type { OrderShape, TicketShape } from '../http/serializers.js';
 import { newId } from '../ids.js';
 import { consumedSql } from './inventory.js';
 import { promoteWaitlist } from './waitlist.js';
+import { fireWebhooks } from './webhooks.js';
+import { serializeAttendee, serializeOrder } from '../http/serializers.js';
 
 /** One merged line per ticket type, sorted by id (O4, I2). */
 export interface OrderLine {
@@ -200,5 +202,10 @@ export async function insertOrder(
   const order = { ...(rows[0] as Omit<OrderShape, 'items'>), items };
   // O9: free orders are paid at once with no ledger entry (amount would be 0).
   const tickets = total > 0 ? [] : await issueTickets(tx, { orderId, eventId: input.eventId, buyer: input.buyer, items });
+  if (total === 0) {
+    await fireWebhooks(tx, input.eventId, [
+      { type: 'order.paid', data: { order: serializeOrder(order), tickets: tickets.map(serializeAttendee) } },
+    ]);
+  }
   return { order, tickets };
 }

@@ -151,6 +151,8 @@ describe('AT1-AT2 attendees', () => {
 
   it('AT2: ?q= is a case-insensitive substring of name or email; % and _ are literal', async () => {
     const s = await setup();
+    // Fixed holder email: the buyer's random one could contain a search string by chance.
+    await testPool().query(`UPDATE tickets SET holder_email = 'buyer@example.test', holder_email_lower = 'buyer@example.test'`);
     await comp(s.event.id, s.tts[1]!.id, 'Ada Lovelace', 'ada@math.test');
     await comp(s.event.id, s.tts[1]!.id, '100% Fan', 'fan@x.test');
     await comp(s.event.id, s.tts[1]!.id, 'Under_Score', 'u@x.test');

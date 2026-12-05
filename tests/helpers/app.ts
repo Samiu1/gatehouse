@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { buildApp, type AppDeps } from '../../src/app.js';
-import { loadConfig } from '../../src/config.js';
+import { loadConfig, type Config } from '../../src/config.js';
 import { createPool, type Pool } from '../../src/db/pool.js';
 
 let shared: Pool | undefined;
@@ -17,11 +17,16 @@ export async function closeTestPool(): Promise<void> {
 
 /** Build an app on the shared test pool. setup() may add test-only routes. */
 export async function makeApp(
-  opts: { logger?: AppDeps['logger']; pool?: Pool; setup?: (app: FastifyInstance) => void } = {},
+  opts: {
+    logger?: AppDeps['logger'];
+    pool?: Pool;
+    setup?: (app: FastifyInstance) => void;
+    config?: Partial<Config>;
+  } = {},
 ): Promise<FastifyInstance> {
   const app = await buildApp({
     pool: opts.pool ?? testPool(),
-    config: loadConfig(),
+    config: { ...loadConfig(), ...opts.config },
     logger: opts.logger ?? false,
   });
   opts.setup?.(app);

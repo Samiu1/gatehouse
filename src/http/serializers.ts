@@ -206,3 +206,25 @@ export function serializeAttendee(t: TicketShape) {
   const { code: _code, ...rest } = serializeTicket(t);
   return rest;
 }
+
+/** H1: webhook object; the secret is never part of it. */
+export function serializeWebhook(w: { id: string; url: string; events: string[]; created_at: Date }) {
+  return { id: w.id, url: w.url, events: w.events, created_at: w.created_at.toISOString() };
+}
+
+/** H8: one delivery attempt. */
+export function serializeDelivery(d: {
+  id: string;
+  webhook_event_id: string;
+  event_type: string;
+  status_code: number | null;
+  created_at: Date;
+}) {
+  return {
+    id: d.id,
+    webhook_event_id: d.webhook_event_id,
+    event_type: d.event_type,
+    status_code: d.status_code,
+    created_at: d.created_at.toISOString(),
+  };
+}

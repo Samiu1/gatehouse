@@ -1,7 +1,8 @@
 import { withTx, type Pool } from '../db/pool.js';
 import { AppError } from '../http/errors.js';
 import type { Cursor } from '../http/pagination.js';
-import type { TicketShape } from '../http/serializers.js';
+import { serializeAttendee, type TicketShape } from '../http/serializers.js';
+import { fireWebhooks } from './webhooks.js';
 
 const TICKET_COLS = `t.id, t.seq, t.order_id, t.event_id, t.ticket_type_id, t.holder_email, t.holder_name,
   t.code, t.status, t.checked_in_at, t.created_at`;
@@ -20,7 +21,10 @@ export async function checkIn(pool: Pool, eventId: string, code: string): Promis
         WHERE t.code = $1 AND t.event_id = $2 AND t.status = 'valid' RETURNING ${TICKET_COLS}`,
       [code, eventId],
     );
-    if (rows[0]) return rows[0];
+    if (rows[0]) {
+      await fireWebhooks(tx, eventId, [{ type: 'ticket.checked_in', data: { ticket: serializeAttendee(rows[0]) } }]);
+      return rows[0];
+    }
     const found = await tx.query<{ status: string }>('SELECT status FROM tickets WHERE code = $1 AND event_id = $2', [
       code,
       eventId,

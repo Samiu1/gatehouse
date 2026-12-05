@@ -2,7 +2,9 @@ import { withTx, type Pool, type Tx } from '../db/pool.js';
 import { AppError } from '../http/errors.js';
 import { isId, newId } from '../ids.js';
 import { consumedSql } from './inventory.js';
+import { serializeAttendee, serializeOrder, type OrderShape, type TicketShape } from '../http/serializers.js';
 import { newTicketCode } from './orders.js';
+import { fireWebhooks } from './webhooks.js';
 
 const notFound = () => new AppError('not_found', 'Not found');
 
@@ -60,11 +62,12 @@ async function insertPromotedOrders(
 ): Promise<void> {
   const free = state.price_cents === 0;
   const orderIds = buyers.map(() => newId());
-  await tx.query(
+  const { rows: orders } = await tx.query<Omit<OrderShape, 'items'>>(
     `INSERT INTO orders (id, org_id, event_id, user_id, total_cents, status, expires_at)
      SELECT u.id, $1, $2, u.uid, $3, $4,
             CASE WHEN $4 = 'pending' THEN statement_timestamp() + make_interval(secs => $5) END
-       FROM unnest($6::text[], $7::text[]) WITH ORDINALITY AS u(id, uid, n) ORDER BY u.n`,
+       FROM unnest($6::text[], $7::text[]) WITH ORDINALITY AS u(id, uid, n) ORDER BY u.n
+     RETURNING id, user_id, event_id, total_cents, status, expires_at, card_last4, created_at`,
     [state.org_id, state.event_id, state.price_cents, free ? 'paid' : 'pending', holdSeconds, orderIds,
       buyers.map((b) => b.id)],
   );
@@ -73,15 +76,43 @@ async function insertPromotedOrders(
      SELECT u.id, u.oid, $1, 1, $2 FROM unnest($3::text[], $4::text[]) AS u(id, oid)`,
     [ticketTypeId, state.price_cents, buyers.map(() => newId()), orderIds],
   );
-  if (!free) return;
-  await tx.query(
-    `INSERT INTO tickets (id, event_id, order_id, ticket_type_id, holder_email, holder_email_lower,
-                          holder_name, price_cents, code)
-     SELECT u.id, $1, u.oid, $2, u.email, lower(u.email), u.name, 0, u.code
-       FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::text[]) WITH ORDINALITY
-            AS u(id, oid, email, name, code, n) ORDER BY u.n`,
-    [state.event_id, ticketTypeId, buyers.map(() => newId()), orderIds, buyers.map((b) => b.email),
-      buyers.map((b) => b.name), buyers.map(() => newTicketCode())],
+  const tickets = free
+    ? (
+        await tx.query<TicketShape>(
+          `INSERT INTO tickets (id, event_id, order_id, ticket_type_id, holder_email, holder_email_lower,
+                                holder_name, price_cents, code)
+           SELECT u.id, $1, u.oid, $2, u.email, lower(u.email), u.name, 0, u.code
+             FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::text[]) WITH ORDINALITY
+                  AS u(id, oid, email, name, code, n) ORDER BY u.n
+           RETURNING id, order_id, event_id, ticket_type_id, holder_email, holder_name, code, status, checked_in_at, created_at`,
+          [state.event_id, ticketTypeId, buyers.map(() => newId()), orderIds, buyers.map((b) => b.email),
+            buyers.map((b) => b.name), buyers.map(() => newTicketCode())],
+        )
+      ).rows
+    : [];
+  await firePromotions(tx, state, ticketTypeId, orders, tickets);
+}
+
+/** W4, H2: waitlist.promoted for each promoted order, plus order.paid when it was free. No ticket codes. */
+async function firePromotions(
+  tx: Tx,
+  state: PromotionState,
+  ticketTypeId: string,
+  orders: Omit<OrderShape, 'items'>[],
+  tickets: TicketShape[],
+): Promise<void> {
+  const items = [{ ticket_type_id: ticketTypeId, quantity: 1, unit_price_cents: state.price_cents }];
+  await fireWebhooks(
+    tx,
+    state.event_id,
+    orders.flatMap((o) => {
+      const order = serializeOrder({ ...o, items });
+      const own = tickets.filter((t) => t.order_id === o.id).map(serializeAttendee);
+      return [
+        { type: 'waitlist.promoted' as const, data: { order } },
+        ...(o.status === 'paid' ? [{ type: 'order.paid' as const, data: { order, tickets: own } }] : []),
+      ];
+    }),
   );
 }
 

@@ -15,6 +15,7 @@ import { publicRoutes } from './routes/public.js';
 import { refundRoutes } from './routes/refunds.js';
 import { teamRoutes } from './routes/teams.js';
 import { waitlistRoutes } from './routes/waitlist.js';
+import { webhookRoutes } from './routes/webhooks.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -71,5 +72,6 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   await app.register(refundRoutes, { prefix: '/api' });
   await app.register(waitlistRoutes, { prefix: '/api' });
   await app.register(attendeeRoutes, { prefix: '/api' });
+  await app.register(webhookRoutes, { prefix: '/api' });
   return app;
 }

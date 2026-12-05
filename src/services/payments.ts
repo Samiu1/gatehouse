@@ -6,6 +6,8 @@ import { canSeeEvent, findAccess } from './access.js';
 import { attachItems, findOrder, orderTickets, type OrderRow } from './orderQueries.js';
 import { issueTickets } from './orders.js';
 import { promoteWaitlist } from './waitlist.js';
+import { fireWebhooks } from './webhooks.js';
+import { serializeAttendee, serializeOrder } from '../http/serializers.js';
 
 /** P1: the mock processor's two known cards. */
 export const SUCCESS_CARD = '4242424242424242';
@@ -112,6 +114,9 @@ export function payOrder(pool: Pool, order: OrderRow, buyer: AuthUser, card: str
       `INSERT INTO ledger_entries (id, org_id, order_id, type, amount_cents) VALUES ($1, $2, $3, 'payment', $4)`,
       [newId(), o.org_id, o.id, o.total_cents],
     );
+    await fireWebhooks(tx, o.event_id, [
+      { type: 'order.paid', data: { order: serializeOrder(paid!), tickets: tickets.map(serializeAttendee) } },
+    ]);
     return { order: paid!, tickets };
   });
 }

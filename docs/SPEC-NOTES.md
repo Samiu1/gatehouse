@@ -287,11 +287,11 @@ Order status shown as `expired` whenever `status = 'pending' AND expires_at <= n
 | R4 | All void -> refunded, else partially_refunded. | Done |
 | R5 | Empty or duplicate ticket_ids -> 400. Order not refundable -> 409 invalid_order_state, then ticket from another order -> 400, then already void -> 409 already_refunded, then checked in -> 409 ticket_checked_in (D66). Any failure -> nothing refunded. | Done |
 | R6 | Idempotent (scope refund, sorted ticket_ids). | Done |
-| R7 | One refund ledger entry (if amount > 0), fires order.refunded. | Done (order.refunded fires with Phase 8) |
+| R7 | One refund ledger entry (if amount > 0), fires order.refunded. | Done |
 | L1 | `GET /api/orgs/{orgId}/ledger` (owner) -> `{items, next_cursor, summary: {gross_cents, refunded_cents, net_cents}}`. Summary covers the whole org. | Done |
 | L2 | Append-only. Never update or delete. | Done (DB trigger) |
 | L3 | gross = every order ever paid. refunded = every ticket voided by refund or cancellation. net = gross - refunded. Holds under concurrency. | Done |
-| X3 | `POST .../events/{eventId}/cancel` (owner; staff -> 403). Already cancelled -> 409 event_cancelled. Void all non-void tickets (checked-in and comp too). Refund paid ones: one ledger entry and one order.refunded per affected paid order. Cancel pending orders. Clear the waitlist with no promotions. Set cancelled. Fire event.cancelled. Works on drafts and started events. | Done (event.cancelled and order.refunded fire with Phase 8) |
+| X3 | `POST .../events/{eventId}/cancel` (owner; staff -> 403). Already cancelled -> 409 event_cancelled. Void all non-void tickets (checked-in and comp too). Refund paid ones: one ledger entry and one order.refunded per affected paid order. Cancel pending orders. Clear the waitlist with no promotions. Set cancelled. Fire event.cancelled. Works on drafts and started events. | Done |
 
 **GOTCHAS**
 - **Cancel lock:** lock event `FOR UPDATE` first. Orders, pay, check-in take `FOR KEY SHARE` on the event, so nothing races cancellation.
@@ -308,7 +308,7 @@ Order status shown as `expired` whenever `status = 'pending' AND expires_at <= n
 | W1 | `POST /api/events/{eventId}/ticket-types/{ttId}/waitlist` (auth) -> `201 {position}`. Unpublished -> 404. Started -> 409 sales_closed. remaining > 0 -> 409 not_sold_out. Duplicate -> 409 already_on_waitlist. | Done |
 | W2 | Positions 1-based, FIFO, computed at read time. | Done |
 | W3 | `DELETE .../waitlist` -> 204 (404 if not on list). `GET .../waitlist/me` -> `200 {position}` (404 if not on list). | Done |
-| W4 | Each released unit promotes the first person in the same transaction: remove entry, create 1-ticket pending order with ORDER_HOLD_SECONDS (paid plus ticket if price 0), fire waitlist.promoted (plus order.paid if free). | Done (waitlist.promoted and order.paid fire with Phase 8) |
+| W4 | Each released unit promotes the first person in the same transaction: remove entry, create 1-ticket pending order with ORDER_HOLD_SECONDS (paid plus ticket if price 0), fire waitlist.promoted (plus order.paid if free). | Done |
 | W5 | A promoted order that expires or is cancelled promotes the next person (same helper). | Done |
 | W6 | Public sale only gets units when the waitlist is empty. Promotion only while the event is published and not started. | Done |
 
@@ -324,7 +324,7 @@ Order status shown as `expired` whenever `status = 'pending' AND expires_at <= n
 
 | ID | Requirement | Status |
 |---|---|---|
-| K1 | `POST /api/orgs/{orgId}/events/{eventId}/check-in` (owner, staff) with code -> `200 {ticket}` checked_in with checked_in_at. Fires ticket.checked_in. | Done (ticket.checked_in fires with Phase 8) |
+| K1 | `POST /api/orgs/{orgId}/events/{eventId}/check-in` (owner, staff) with code -> `200 {ticket}` checked_in with checked_in_at. Fires ticket.checked_in. | Done |
 | K2 | Second check-in -> 409 already_checked_in. Two at once -> exactly one 200. | Done |
 | K3 | Void -> 409 ticket_void. Unknown code or other event -> 404. | Done |
 | AT1 | `GET .../attendees` (owner, staff) -> paginated tickets, all statuses, holder info, no codes. | Done |
@@ -344,15 +344,15 @@ Order status shown as `expired` whenever `status = 'pending' AND expires_at <= n
 
 | ID | Requirement | Status |
 |---|---|---|
-| H1 | `POST /api/orgs/{orgId}/webhooks` (owner) with url, events -> `201 {webhook, secret}`. GET lists without secrets. DELETE -> 204. URL up to 2,048 chars. | Todo |
-| H2 | events from: order.paid, order.refunded, ticket.checked_in, waitlist.promoted, event.cancelled. Empty or unknown -> 400. | Todo |
-| H3 | Body `{id, type, created_at, data}`. id stable across retries. No ticket codes anywhere. | Todo |
-| H4 | `X-Gatehouse-Timestamp` (Unix seconds), `X-Gatehouse-Signature: sha256=<hex>` of `timestamp + "." + raw_body` with the secret. | Todo |
-| H5 | Async outbox, written in the triggering transaction. Never slows the API. | Todo |
-| H6 | 5 s timeout, `redirect: 'manual'`, any 3xx or non-2xx or timeout fails. Max 5 attempts, wait `BASE * 2^(attempt-1)` after each failure. | Todo |
-| H7 | Exactly one logical delivery per subscribed webhook, across concurrency and restarts. | Todo |
-| H8 | `GET .../webhooks/{id}/deliveries` (owner) -> paginated attempts with status_code (null if none) and created_at. | Todo |
-| H9 | http/https only. Non-public IPs blocked at registration and delivery, unless hostname exactly matches WEBHOOK_ALLOWED_HOSTS (case-insensitive). | Todo |
+| H1 | `POST /api/orgs/{orgId}/webhooks` (owner) with url, events -> `201 {webhook, secret}`. GET lists without secrets. DELETE -> 204. URL up to 2,048 chars. | Done |
+| H2 | events from: order.paid, order.refunded, ticket.checked_in, waitlist.promoted, event.cancelled. Empty or unknown -> 400. | Done |
+| H3 | Body `{id, type, created_at, data}`. id stable across retries. No ticket codes anywhere. | Done |
+| H4 | `X-Gatehouse-Timestamp` (Unix seconds), `X-Gatehouse-Signature: sha256=<hex>` of `timestamp + "." + raw_body` with the secret. | Done |
+| H5 | Async outbox, written in the triggering transaction. Never slows the API. | Done |
+| H6 | 5 s timeout, `redirect: 'manual'`, any 3xx or non-2xx or timeout fails. Max 5 attempts, wait `BASE * 2^(attempt-1)` after each failure. | Done |
+| H7 | Exactly one logical delivery per subscribed webhook, across concurrency and restarts. | Done |
+| H8 | `GET .../webhooks/{id}/deliveries` (owner) -> paginated attempts with status_code (null if none) and created_at. | Done |
+| H9 | http/https only. Non-public IPs blocked at registration and delivery, unless hostname exactly matches WEBHOOK_ALLOWED_HOSTS (case-insensitive). | Done |
 
 **GOTCHAS**
 - **SSRF:** parse with `new URL`. If the hostname isn't allowed, resolve all addresses (`dns.lookup(host, {all: true})`). Unwrap IPv4-mapped IPv6. Every address must have `ipaddr.range() === 'unicast'`, otherwise reject. Test: `127.0.0.1`, `[::1]`, `[::ffff:127.0.0.1]`, `169.254.169.254`, `2130706433`, `0x7f.1`, `0.0.0.0`, `10.0.0.1`, `100.64.0.1`, `file:///etc/passwd`.
@@ -445,7 +445,7 @@ Source: Addendum A text (Dec 5, 2026), received in the session; the committed SP
 | AD9 | Every route that takes an event or something inside it returns 404 when the caller can't see the event (orders, pay and cancel by staff, tickets, check-in, attendees, CSV, covers). Buyers and public routes unaffected. | Done for built routes (events, ticket types, orders, pay, cancel, refunds, event cancel, check-in, attendees, CSV export); covers and import come with Phases 9, 10 |
 | AD10 | Lists filtered by the same rule: org events, org orders, attendees, CSV export, ledger. | Done (org events, org orders, ledger, attendees, CSV export) |
 | AD11 | Leads may refund and view the ledger (entries and summary limited to events they lead) for events they lead; staff who don't lead the event still get 403. | Done (refunds, ledger and summary scoped to led events; event cancel stays owner-only) |
-| AD12 | Webhooks: created_by and scope (owner or lead) fixed at creation; owner webhooks get everything; lead webhooks only get events the creator leads at fire time; leads list, delete and see deliveries only for their own webhooks (others 404). | Todo (Phase 8 not built) |
+| AD12 | Webhooks: created_by and scope (owner or lead) fixed at creation; owner webhooks get everything; lead webhooks only get events the creator leads at fire time; leads list, delete and see deliveries only for their own webhooks (others 404). | Done |
 
 **GOTCHAS**
 - **Precedence on team member add:** caller org member (404), team in org (404), target org member (404), then permission (403), then body (400), then already_member (409).
@@ -468,6 +468,7 @@ When an addendum drops: log it below, then `/hk-change <text>`. The agent must: 
 
 | Time (ET) | Change | IDs |
 |---|---|---|
+| 14:32 | Phase 8: webhooks (create, list, delete, deliveries), transactional outbox fired from pay, free orders, refunds, event cancel, check-in and waitlist promotion; leased delivery worker with backoff; SSRF checks at registration and delivery with a pinned address; lead webhooks (AD12). Migration 005, ipaddr.js dependency. D80-D84. AT2 test data made deterministic after one unreproduced failure | H1-H9, AD12, R7, X3, W4, K1 |
 | 14:17 | Phase 7 review fixes: CSV formulas after ';' or tab neutralised (D79); export streaming measured and not adopted (D79); tests for check-in racing refund and event cancel, q with cursor, foreign cursor, repeated params, empty list, limit clamp, raw CSV bytes, 2,500-row export, owner and no-team staff on team events | CX1, CX2, K1-K3, AT1-AT2, AD9 |
 | 14:06 | Phase 7: check-in (one conditional UPDATE under the event key-share), attendee list with literal ?q= search, CSV export with formula neutralising and RFC 4180 quoting; ids never start with '-'. D76-D78 | K1-K3, AT1-AT2, CX1-CX2, AD9, AD10 |
 | 14:00 | Phase 6 review fixes: rejoin is 409 before promotion (D73); remaining excludes units owed to waiting people, buyer reads promote, sweeper every 250 ms (D74); bulk promotion on a (ticket_type_id, seq) index, migration 004 (D75) | W1, W4, W6 |

@@ -2,6 +2,8 @@ import type { Pool, Tx } from '../db/pool.js';
 import { AppError } from '../http/errors.js';
 import { isId, newId } from '../ids.js';
 import { promoteWaitlist } from './waitlist.js';
+import { fireWebhooks } from './webhooks.js';
+import { serializeOrder, serializeRefund } from '../http/serializers.js';
 import { attachItems, findOrder, ORDER_COLS, type OrderRow } from './orderQueries.js';
 
 export interface RefundRow {
@@ -108,5 +110,8 @@ export async function refundTickets(
   }
   for (const ttId of new Set(chosen.map((t) => t.ticket_type_id))) await promoteWaitlist(tx, ttId, holdSeconds);
   const [updated] = await attachItems(tx, rows);
+  await fireWebhooks(tx, order.event_id, [
+    { type: 'order.refunded', data: { order: serializeOrder(updated!), refund: serializeRefund(refund.rows[0] as RefundRow) } },
+  ]);
   return { refund: refund.rows[0] as RefundRow, order: updated! };
 }
