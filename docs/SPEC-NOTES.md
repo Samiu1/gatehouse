@@ -324,13 +324,13 @@ Order status shown as `expired` whenever `status = 'pending' AND expires_at <= n
 
 | ID | Requirement | Status |
 |---|---|---|
-| K1 | `POST /api/orgs/{orgId}/events/{eventId}/check-in` (owner, staff) with code -> `200 {ticket}` checked_in with checked_in_at. Fires ticket.checked_in. | Todo |
-| K2 | Second check-in -> 409 already_checked_in. Two at once -> exactly one 200. | Todo |
-| K3 | Void -> 409 ticket_void. Unknown code or other event -> 404. | Todo |
-| AT1 | `GET .../attendees` (owner, staff) -> paginated tickets, all statuses, holder info, no codes. | Todo |
-| AT2 | `?q=` case-insensitive substring of holder name or email. `%` and `_` literal. | Todo |
-| CX1 | `GET .../attendees.csv` (owner, staff) -> `200 text/csv`, header `ticket_id,email,name,ticket_type,status,checked_in_at`, every ticket in every status. | Todo |
-| CX2 | Safe in Excel and Sheets whatever was typed. | Todo |
+| K1 | `POST /api/orgs/{orgId}/events/{eventId}/check-in` (owner, staff) with code -> `200 {ticket}` checked_in with checked_in_at. Fires ticket.checked_in. | Done (ticket.checked_in fires with Phase 8) |
+| K2 | Second check-in -> 409 already_checked_in. Two at once -> exactly one 200. | Done |
+| K3 | Void -> 409 ticket_void. Unknown code or other event -> 404. | Done |
+| AT1 | `GET .../attendees` (owner, staff) -> paginated tickets, all statuses, holder info, no codes. | Done |
+| AT2 | `?q=` case-insensitive substring of holder name or email. `%` and `_` literal. | Done |
+| CX1 | `GET .../attendees.csv` (owner, staff) -> `200 text/csv`, header `ticket_id,email,name,ticket_type,status,checked_in_at`, every ticket in every status. | Done |
+| CX2 | Safe in Excel and Sheets whatever was typed. | Done |
 
 **GOTCHAS**
 - **Check-in:** `UPDATE tickets SET status='checked_in', checked_in_at=now() WHERE code=$1 AND event_id=$2 AND status='valid' RETURNING *`. Zero rows: look up status for 404, already_checked_in or ticket_void.
@@ -442,8 +442,8 @@ Source: Addendum A text (Dec 5, 2026), received in the session; the committed SP
 | AD6 | `events.team_id` on create and PATCH, on every event object. Other-org team 404. Staff in teams may only set a team they cover (else 403). Changing team_id: owner, or lead of the current AND the new team; leads cannot move to null; anyone else who can see the event 403. | Done |
 | AD7 | Removing a user from the org removes all their team memberships. | Done |
 | AD8 | `src/services/access.ts`: isOwner, coveredTeamIds (teams the user belongs to plus descendants, recursive CTE), canSeeEvent, leadsEvent, and a SQL fragment for event lists. Owner: everything. Staff in no team: everything. Staff in teams: team_id IS NULL OR team_id in the covered set. leadsEvent is false for team_id NULL. | Done |
-| AD9 | Every route that takes an event or something inside it returns 404 when the caller can't see the event (orders, pay and cancel by staff, tickets, check-in, attendees, CSV, covers). Buyers and public routes unaffected. | Done for built routes (events, ticket types, orders, pay, cancel); check-in, attendees, CSV, covers come with Phases 7, 9, 10 |
-| AD10 | Lists filtered by the same rule: org events, org orders, attendees, CSV export, ledger. | Done for org events and org orders; attendees, CSV export, ledger come with Phases 5, 7 |
+| AD9 | Every route that takes an event or something inside it returns 404 when the caller can't see the event (orders, pay and cancel by staff, tickets, check-in, attendees, CSV, covers). Buyers and public routes unaffected. | Done for built routes (events, ticket types, orders, pay, cancel, refunds, event cancel, check-in, attendees, CSV export); covers and import come with Phases 9, 10 |
+| AD10 | Lists filtered by the same rule: org events, org orders, attendees, CSV export, ledger. | Done (org events, org orders, ledger, attendees, CSV export) |
 | AD11 | Leads may refund and view the ledger (entries and summary limited to events they lead) for events they lead; staff who don't lead the event still get 403. | Done (refunds, ledger and summary scoped to led events; event cancel stays owner-only) |
 | AD12 | Webhooks: created_by and scope (owner or lead) fixed at creation; owner webhooks get everything; lead webhooks only get events the creator leads at fire time; leads list, delete and see deliveries only for their own webhooks (others 404). | Todo (Phase 8 not built) |
 
@@ -468,6 +468,7 @@ When an addendum drops: log it below, then `/hk-change <text>`. The agent must: 
 
 | Time (ET) | Change | IDs |
 |---|---|---|
+| 14:06 | Phase 7: check-in (one conditional UPDATE under the event key-share), attendee list with literal ?q= search, CSV export with formula neutralising and RFC 4180 quoting; ids never start with '-'. D76-D78 | K1-K3, AT1-AT2, CX1-CX2, AD9, AD10 |
 | 14:00 | Phase 6 review fixes: rejoin is 409 before promotion (D73); remaining excludes units owed to waiting people, buyer reads promote, sweeper every 250 ms (D74); bulk promotion on a (ticket_type_id, seq) index, migration 004 (D75) | W1, W4, W6 |
 | 13:49 | Phase 6: waitlist join/leave/position and promotion on every release (order cancel, refund, expiry sweeper, and before any public order). Order cancel and refund now lock ticket types FOR UPDATE. D69-D72 | W1-W6, R3, X2 |
 | 13:42 | Phase 5 review fixes: invalid_order_state before the ticket-in-order 400 (D66), refund and cancel role re-checked under the event lock (D67), ledger entries carry org_id (D68) | R2, R5, R1, X3, L1 |

@@ -2,9 +2,15 @@ import { randomBytes } from 'node:crypto';
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{22}$/;
 
-/** Opaque random id: 16 bytes, base64url (22 chars). */
+/**
+ * Opaque random id: 16 bytes, base64url (22 chars). Never starts with '-', so
+ * an id in a CSV export is not read as a formula and needs no escaping (D77).
+ */
 export function newId(): string {
-  return randomBytes(16).toString('base64url');
+  for (;;) {
+    const id = randomBytes(16).toString('base64url');
+    if (id[0] !== '-') return id;
+  }
 }
 
 /** Malformed path ids short-circuit to 404 without touching the DB (C8). */

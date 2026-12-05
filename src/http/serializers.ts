@@ -200,3 +200,9 @@ export function serializeLedgerEntry(e: {
     created_at: e.created_at.toISOString(),
   };
 }
+
+/** AT1: an attendee is a ticket with holder and status, never its code. */
+export function serializeAttendee(t: TicketShape) {
+  const { code: _code, ...rest } = serializeTicket(t);
+  return rest;
+}

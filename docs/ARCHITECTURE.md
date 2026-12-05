@@ -36,6 +36,7 @@ flowchart LR
 | `src/services/inventory.ts` | `consumedSql()`: the inventory equation, written once and used by every stock read |
 | `src/services/orders.ts`, `payments.ts`, `orderQueries.ts` | Order creation, pay and cancel under the lock order; order and ticket reads |
 | `src/workers/expiry.ts` | Sweeper: every 1 s marks overdue pending orders `expired` (`SKIP LOCKED`) |
+| `src/services/attendees.ts`, `src/http/csv.ts` | Phase 7: check-in (conditional UPDATE), attendee search, CSV export rows and formula-safe cells |
 | `src/services/waitlist.ts` | Phase 6: join, leave, position, and `promoteWaitlist`, the one promotion helper used by cancel, refund, the sweeper and order creation |
 | `src/services/refunds.ts`, `ledger.ts`, `eventCancel.ts` | Phase 5: refunds under the order lock order, ledger page and SQL summary, event cancellation under the event lock |
 | `src/services/access.ts` | Addendum A: the one rule for who sees and leads which events (owner, staff in no team, staff in teams via a recursive CTE over the team tree) |
