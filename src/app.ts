@@ -35,9 +35,33 @@ export const REDACT_PATHS = [
   '*.token',
 ];
 
+const REQUEST_TIMEOUT_MS = 30_000;
+const HEADERS_TIMEOUT_MS = 10_000;
+
+/**
+ * SEC-2: every response is nosniff and cannot be framed or run anything if a
+ * browser renders it; responses to authenticated requests are not cached.
+ * Routes that set their own value (the public cover) keep it.
+ */
+function installSecurityHeaders(app: FastifyInstance): void {
+  app.addHook('onSend', async (req, reply, payload) => {
+    const set = (name: string, value: string) => {
+      if (!reply.hasHeader(name)) reply.header(name, value);
+    };
+    set('x-content-type-options', 'nosniff');
+    set('content-security-policy', "default-src 'none'; frame-ancestors 'none'");
+    set('x-frame-options', 'DENY');
+    set('referrer-policy', 'no-referrer');
+    if (req.headers.authorization) set('cache-control', 'no-store');
+    return payload;
+  });
+}
+
 export interface AppDeps {
   pool: Pool;
   config: Config;
+  /** SEC-3: a request must arrive in full within this time (default 30 s), else 408. */
+  requestTimeoutMs?: number;
   /** false disables logging; a stream captures it (tests). */
   logger?: false | { stream?: { write(msg: string): void }; level?: string };
 }
@@ -53,11 +77,21 @@ function loggerOptions(deps: AppDeps) {
 
 /** Build the app without listening. Routes are registered under /api (C2). */
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
+  const requestTimeout = deps.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
   const app = Fastify({
     logger: loggerOptions(deps),
     bodyLimit: JSON_BODY_LIMIT,
     frameworkErrors: frameworkErrorHandler,
+    requestTimeout,
+    // D93: Node enforces requestTimeout only if it is given at server creation with
+    // headersTimeout no larger, and only when it sweeps connections (30 s by default).
+    http: {
+      requestTimeout,
+      headersTimeout: Math.min(HEADERS_TIMEOUT_MS, requestTimeout),
+      connectionsCheckingInterval: Math.min(1000, Math.ceil(requestTimeout / 2)),
+    },
   });
+  installSecurityHeaders(app);
   app.decorate('pool', deps.pool);
   app.decorate('config', deps.config);
   installBodyParsers(app);

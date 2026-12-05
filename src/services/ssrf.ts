@@ -35,10 +35,22 @@ function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
 }
 const bad = (message: string) => new AppError('validation_error', message);
 
-/** Only plain public unicast space. IPv4-mapped IPv6 is unwrapped first, so ::ffff:127.0.0.1 is loopback. */
+/** Cloud metadata endpoints that sit in ordinary unicast space (Azure wireserver). */
+const METADATA = new Set(['168.63.129.16']);
+const GLOBAL_V6 = ipaddr.parseCIDR('2000::/3');
+
+/**
+ * Only plain public unicast space. IPv4-mapped IPv6 is unwrapped first, so
+ * ::ffff:127.0.0.1 is loopback. SEC-1: IPv6 must also be inside global unicast
+ * 2000::/3, which excludes IPv4-compatible forms like ::127.0.0.1 (::7f00:1)
+ * that ipaddr.js reports as unicast, and known metadata IPs are refused.
+ */
 function isPublic(address: string): boolean {
   try {
-    return ipaddr.process(address).range() === 'unicast';
+    const ip = ipaddr.process(address);
+    if (ip.range() !== 'unicast') return false;
+    if (ip.kind() === 'ipv6') return (ip as ipaddr.IPv6).match(GLOBAL_V6);
+    return !METADATA.has(ip.toString());
   } catch {
     return false;
   }

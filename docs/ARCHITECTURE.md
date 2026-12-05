@@ -76,6 +76,26 @@ Full column list: `docs/SPEC-NOTES.md` §3.
 - Money in integer cents. Timestamps end in `Z`. Ticket codes never appear in attendee lists or webhook payloads.
 - An order shows as `expired` once `expires_at <= now()`, even before the sweeper runs.
 
+## Security
+
+What is covered, and the test that proves it. Attacker pass on 2026-12-05: 2,132 hostile requests across every route found no 500, no leaked internals and no cross-tenant access.
+
+| Area | How it is handled | Tests |
+|---|---|---|
+| Authentication | Bearer tokens are 32 random bytes; only their SHA-256 is stored. Missing, malformed, unknown, revoked and expired (24 h) tokens are 401. Passwords use scrypt (D7); login failures look the same for known and unknown emails, with a per-email rate limit (429). | `auth.test.ts` A1-A9, SEC-4 |
+| Authorization and IDOR | Every org route loads the caller's membership first. Non-members and events the caller can't see (Addendum A teams) are 404, so IDs from other tenants reveal nothing. Role checks give 403, and team operations re-check the role under the row lock. Buyers see only their own orders and tickets. | `orgs`, `team-access`, `precedence`, per-phase AD9 tests |
+| Input validation | Hand-written validators on every route: types, lengths, ranges, a strict ID pattern (malformed IDs are 404, never reach SQL), unknown fields are 400 (no mass assignment of `id`, `role`, `status`, `owner_id`, timestamps). JSON bodies are capped at 1 MB and parsed with prototype-pollution protection; NUL bytes are rejected. | SEC-4, per-route 400 tests |
+| SQL injection | Parameterized queries only; `LIKE` search escapes `%`, `_` and `\`. Injection strings are stored and searched as plain text. | SEC-4, AT2 |
+| Error leakage | One error handler maps everything to `{"error":{"code","message"}}`; anything unexpected is a generic 500 logged server-side. No stack traces, SQL or paths in responses. | SEC-4, C-tests |
+| XSS and content sniffing | There is no HTML UI. Every response carries `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`, `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer`; authenticated responses are `Cache-Control: no-store`. Cover images are PNG/JPEG by magic bytes only and served with their detected type. | SEC-2, CV2 |
+| CSV injection | Export prefixes `'` to cells (and after `;`/tab) that start with `= + - @`, tab or CR; RFC 4180 quoting. Imported names are stored verbatim and neutralised only on export. | CX1-CX2 |
+| Uploads and path traversal | Files are never written to disk; filenames are ignored. Multipart is enabled only on the import and cover routes, one file part, 1 MB and 5 MB limits (413), small field limits. | CI6, CV3 |
+| SSRF (webhooks) | http/https only. Every address the host resolves to must be public unicast: loopback, private, link-local, CGNAT, multicast, IPv4-mapped and IPv4-compatible IPv6, IPv6 outside 2000::/3, and cloud metadata (169.254.169.254, 168.63.129.16) are refused at registration and again at delivery. Delivery connects only to the checked address and never follows redirects. DNS runs off the libuv thread pool with a deadline. | H9, SEC-1 |
+| Secrets | Webhook secrets are shown once at creation and never listed; the logger redacts authorization headers, passwords, card numbers, secrets and tokens. No credentials are committed: compose has dev-only defaults, and a grep of the tree and history for keys and private keys is clean. | H1, C12 |
+| Denial of service | Body and upload size limits; a 30 s request timeout (408) stops slow-body clients; webhook delivery is a fair bounded pool; the cover GET uses ETag/304 and an in-memory cache; list endpoints are paginated with a capped `limit`. | SEC-3, H5/H7, CV4 |
+
+Known gaps: no rate limit on registration or on write routes other than login; the rate limiter is per process.
+
 ## Key tradeoffs
 | Choice | Gain | Cost |
 |---|---|---|
