@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { withTx } from '../db/pool.js';
 import { requireUser } from '../http/auth.js';
 import { assertKnownFields, readBody } from '../http/validate.js';
-import { joinWaitlist, leaveWaitlist, waitlistPosition } from '../services/waitlist.js';
+import { joinWaitlist, leaveWaitlist, promoteForUser, waitlistPosition } from '../services/waitlist.js';
 
 type Params = { eventId: string; ttId: string };
 const PATH = '/events/:eventId/ticket-types/:ttId/waitlist';
@@ -32,6 +32,7 @@ export async function waitlistRoutes(app: FastifyInstance): Promise<void> {
 
   app.get<{ Params: Params }>(`${PATH}/me`, async (req) => {
     const user = requireUser(req);
+    await promoteForUser(app.pool, user.id, app.config.orderHoldSeconds);
     const position = await withTx(app.pool, (tx) => waitlistPosition(tx, req.params.eventId, req.params.ttId, user.id));
     return { position };
   });

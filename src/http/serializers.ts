@@ -71,7 +71,7 @@ export function serializeEvent(e: EventShape) {
   };
 }
 
-/** T1, T4: ticket type with remaining from the inventory equation. */
+/** T1, T4, W6: remaining from the inventory equation, less units owed to people on the waitlist. */
 export function serializeTicketType(t: {
   id: string;
   event_id: string;
@@ -79,6 +79,7 @@ export function serializeTicketType(t: {
   price_cents: number;
   quantity: number;
   consumed: number;
+  waiting?: number;
   max_per_order: number;
   sales_start: Date | null;
   sales_end: Date | null;
@@ -90,7 +91,7 @@ export function serializeTicketType(t: {
     name: t.name,
     price_cents: t.price_cents,
     quantity: t.quantity,
-    remaining: Math.max(0, t.quantity - t.consumed),
+    remaining: Math.max(0, t.quantity - t.consumed - (t.waiting ?? 0)),
     max_per_order: t.max_per_order,
     sales_start: isoOrNull(t.sales_start),
     sales_end: isoOrNull(t.sales_end),

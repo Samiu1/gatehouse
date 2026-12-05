@@ -2,7 +2,8 @@ import type { Pool } from '../db/pool.js';
 import { promoteWaiting } from '../services/waitlist.js';
 
 const BATCH = 500;
-const INTERVAL_MS = 1000;
+/** D74: four times a second, so promotions after an expiry land quickly. */
+const INTERVAL_MS = 250;
 
 /**
  * X1: flip overdue pending orders to expired. Rows locked by a pay or cancel
@@ -23,7 +24,7 @@ export function promoteWaitlists(pool: Pool, holdSeconds: number): Promise<numbe
   return promoteWaiting(pool, holdSeconds, { skipLocked: true });
 }
 
-/** Runs every second; a slow tick is never overlapped by the next. */
+/** Runs every INTERVAL_MS; a slow tick is never overlapped by the next. */
 export function startExpirySweeper(pool: Pool, holdSeconds: number, onError: (err: unknown) => void): () => void {
   let running = false;
   const timer = setInterval(() => {

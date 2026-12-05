@@ -468,6 +468,7 @@ When an addendum drops: log it below, then `/hk-change <text>`. The agent must: 
 
 | Time (ET) | Change | IDs |
 |---|---|---|
+| 14:00 | Phase 6 review fixes: rejoin is 409 before promotion (D73); remaining excludes units owed to waiting people, buyer reads promote, sweeper every 250 ms (D74); bulk promotion on a (ticket_type_id, seq) index, migration 004 (D75) | W1, W4, W6 |
 | 13:49 | Phase 6: waitlist join/leave/position and promotion on every release (order cancel, refund, expiry sweeper, and before any public order). Order cancel and refund now lock ticket types FOR UPDATE. D69-D72 | W1-W6, R3, X2 |
 | 13:42 | Phase 5 review fixes: invalid_order_state before the ticket-in-order 400 (D66), refund and cancel role re-checked under the event lock (D67), ledger entries carry org_id (D68) | R2, R5, R1, X3, L1 |
 | 13:31 | Phase 5: refunds (POST /orgs/{orgId}/orders/{orderId}/refunds), ledger with summary, event cancellation. Lead refunds and lead-scoped ledger (AD11). D61-D65. Webhook firing (order.refunded, event.cancelled) waits for Phase 8; waitlist promotion waits for Phase 6 | R1-R7, L1-L3, X3, AD11 |

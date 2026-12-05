@@ -2,7 +2,7 @@ import { withTx, type Pool, type Tx } from '../db/pool.js';
 import { AppError } from '../http/errors.js';
 import { isId, newId } from '../ids.js';
 import { consumedSql } from './inventory.js';
-import { insertOrder } from './orders.js';
+import { newTicketCode } from './orders.js';
 
 const notFound = () => new AppError('not_found', 'Not found');
 
@@ -33,22 +33,56 @@ export async function promoteWaitlist(tx: Tx, ticketTypeId: string, holdSeconds:
   );
   const state = rows[0];
   if (!state || !state.open) return 0;
-  let promoted = 0;
-  for (; promoted < state.free; promoted++) {
-    const next = await tx.query<{ id: string; email: string; name: string }>(
-      `WITH first AS (
-         DELETE FROM waitlist_entries WHERE id = (
-           SELECT id FROM waitlist_entries WHERE ticket_type_id = $1 ORDER BY seq LIMIT 1)
-         RETURNING user_id)
-       SELECT u.id, u.email, u.name FROM first JOIN users u ON u.id = first.user_id`,
-      [ticketTypeId],
-    );
-    const buyer = next.rows[0];
-    if (!buyer) break;
-    const items = [{ ticket_type_id: ticketTypeId, quantity: 1, unit_price_cents: state.price_cents }];
-    await insertOrder(tx, { orgId: state.org_id, eventId: state.event_id, buyer, items, holdSeconds });
-  }
-  return promoted;
+  if (state.free <= 0) return 0;
+  const { rows: buyers } = await tx.query<{ id: string; email: string; name: string }>(
+    `WITH first AS (
+       DELETE FROM waitlist_entries WHERE id IN (
+         SELECT id FROM waitlist_entries WHERE ticket_type_id = $1 ORDER BY seq LIMIT $2)
+       RETURNING user_id, seq)
+     SELECT u.id, u.email, u.name FROM first JOIN users u ON u.id = first.user_id ORDER BY first.seq`,
+    [ticketTypeId, state.free],
+  );
+  if (buyers.length > 0) await insertPromotedOrders(tx, ticketTypeId, state, buyers, holdSeconds);
+  return buyers.length;
+}
+
+/**
+ * W4 in bulk: one statement each for orders, items and (free types) tickets, in
+ * line order (seq follows insertion). Same shapes as insertOrder: pending with
+ * the hold, or paid at once with its ticket and no ledger entry when free.
+ */
+async function insertPromotedOrders(
+  tx: Tx,
+  ticketTypeId: string,
+  state: PromotionState,
+  buyers: { id: string; email: string; name: string }[],
+  holdSeconds: number,
+): Promise<void> {
+  const free = state.price_cents === 0;
+  const orderIds = buyers.map(() => newId());
+  await tx.query(
+    `INSERT INTO orders (id, org_id, event_id, user_id, total_cents, status, expires_at)
+     SELECT u.id, $1, $2, u.uid, $3, $4,
+            CASE WHEN $4 = 'pending' THEN statement_timestamp() + make_interval(secs => $5) END
+       FROM unnest($6::text[], $7::text[]) WITH ORDINALITY AS u(id, uid, n) ORDER BY u.n`,
+    [state.org_id, state.event_id, state.price_cents, free ? 'paid' : 'pending', holdSeconds, orderIds,
+      buyers.map((b) => b.id)],
+  );
+  await tx.query(
+    `INSERT INTO order_items (id, order_id, ticket_type_id, quantity, unit_price_cents)
+     SELECT u.id, u.oid, $1, 1, $2 FROM unnest($3::text[], $4::text[]) AS u(id, oid)`,
+    [ticketTypeId, state.price_cents, buyers.map(() => newId()), orderIds],
+  );
+  if (!free) return;
+  await tx.query(
+    `INSERT INTO tickets (id, event_id, order_id, ticket_type_id, holder_email, holder_email_lower,
+                          holder_name, price_cents, code)
+     SELECT u.id, $1, u.oid, $2, u.email, lower(u.email), u.name, 0, u.code
+       FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::text[]) WITH ORDINALITY
+            AS u(id, oid, email, name, code, n) ORDER BY u.n`,
+    [state.event_id, ticketTypeId, buyers.map(() => newId()), orderIds, buyers.map((b) => b.email),
+      buyers.map((b) => b.name), buyers.map(() => newTicketCode())],
+  );
 }
 
 /** W2: 1-based, first come first served (seq is assigned under the ticket type lock). */
@@ -91,6 +125,10 @@ export async function joinWaitlist(
   const t = await loadTicketType(tx, q.eventId, q.ttId, true);
   if (t.status !== 'published') throw notFound();
   validate();
+  // D73: already on the list is 409 before any promotion can take the caller off it.
+  if ((await positionOf(tx, t.ttId, q.userId)) !== null) {
+    throw new AppError('already_on_waitlist', 'Already on the waitlist');
+  }
   await promoteWaitlist(tx, t.ttId, q.holdSeconds);
   const { rows } = await tx.query<{ free: number; started: boolean }>(
     `SELECT (tt.quantity - ${consumedSql('tt.id')})::int AS free, statement_timestamp() >= e.starts_at AS started
@@ -141,14 +179,16 @@ export async function promoteWaiting(
   opts: { skipLocked: boolean; ticketTypeIds?: string[] },
 ): Promise<number> {
   const { rows } = await pool.query<{ tt_id: string; event_id: string }>(
-    `SELECT tt.id AS tt_id, tt.event_id FROM ticket_types tt
+    `SELECT tt.id AS tt_id, tt.event_id FROM ticket_types tt JOIN events e ON e.id = tt.event_id
       WHERE tt.id IN (SELECT DISTINCT ticket_type_id FROM waitlist_entries)
+        AND e.status = 'published' AND e.starts_at > now()
         AND ($1::text[] IS NULL OR tt.id = ANY($1::text[]))
       ORDER BY tt.id COLLATE "C"`,
     [opts.ticketTypeIds ?? null],
   );
   const skip = opts.skipLocked ? 'SKIP LOCKED' : '';
   let promoted = 0;
+  let firstError: unknown = null;
   for (const r of rows) {
     promoted += await withTx(pool, async (tx) => {
       const ev = await tx.query(`SELECT 1 FROM events WHERE id = $1 FOR KEY SHARE ${skip}`, [r.event_id]);
@@ -156,7 +196,21 @@ export async function promoteWaiting(
       const tt = await tx.query(`SELECT 1 FROM ticket_types WHERE id = $1 FOR UPDATE ${skip}`, [r.tt_id]);
       if (!tt.rowCount) return 0;
       return promoteWaitlist(tx, r.tt_id, holdSeconds);
+    }).catch((err: unknown) => {
+      firstError ??= err;
+      return 0;
     });
   }
+  if (firstError) throw firstError;
   return promoted;
+}
+
+/** W4: before a buyer reads their orders, tickets or position, promote the lists they are on. */
+export async function promoteForUser(pool: Pool, userId: string, holdSeconds: number): Promise<void> {
+  const { rows } = await pool.query<{ ticket_type_id: string }>(
+    'SELECT ticket_type_id FROM waitlist_entries WHERE user_id = $1',
+    [userId],
+  );
+  if (rows.length === 0) return;
+  await promoteWaiting(pool, holdSeconds, { skipLocked: false, ticketTypeIds: rows.map((r) => r.ticket_type_id) });
 }

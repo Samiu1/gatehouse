@@ -255,3 +255,84 @@ describe('W4-W6 promotion', () => {
     expect(newId()).toBeTruthy();
   });
 });
+
+describe('Phase 6 review fixes', () => {
+  async function seedWaiters(ttId: string, k: number): Promise<string[]> {
+    const { rows } = await testPool().query<{ id: string }>(
+      `INSERT INTO users (id, email, email_lower, name, password_hash)
+       SELECT 'w' || lpad(g::text, 21, '0') || substr(md5(random()::text), 1, 0), 'w' || g || '-' || $2 || '@x.test',
+              'w' || g || '-' || $2 || '@x.test', 'W', 'x'
+         FROM generate_series(1, $1::int) g RETURNING id`,
+      [k, newId()],
+    );
+    for (const r of rows) {
+      await testPool().query('INSERT INTO waitlist_entries (id, ticket_type_id, user_id) VALUES ($1, $2, $3)', [newId(), ttId, r.id]);
+    }
+    return rows.map((r) => r.id);
+  }
+
+  it('W1: rejoining while a released unit awaits promotion is 409 already_on_waitlist', async () => {
+    const s = await setup(2500, 1);
+    const a = await seedUser();
+    await s.join(a);
+    await testPool().query(`UPDATE orders SET expires_at = now() - interval '1 second' WHERE id = $1`, [s.held.id]);
+    const again = await s.join(a);
+    expect(again.statusCode).toBe(409);
+    expect(again.json().error.code).toBe('already_on_waitlist');
+  });
+
+  it('W6: remaining never advertises units that people are waiting for', async () => {
+    const s = await setup(2500, 1);
+    const [a, b] = await users(2);
+    await s.join(a);
+    await s.join(b);
+    await testPool().query(`UPDATE orders SET expires_at = now() - interval '1 second' WHERE id = $1`, [s.held.id]);
+    expect(await remaining(s.event.id)).toBe(0);
+    const org = (await call('GET', `/api/orgs/${s.orgId}/events/${s.event.id}`, s.owner)).json();
+    expect(org.ticket_types[0].remaining).toBe(0);
+  });
+
+  it('W4: reads promote without waiting for the sweeper: waitlist/me and /me/orders', async () => {
+    const s = await setup(2500, 1);
+    const [a, b] = await users(2);
+    await s.join(a);
+    await s.join(b);
+    await testPool().query(`UPDATE orders SET expires_at = now() - interval '1 second' WHERE id = $1`, [s.held.id]);
+    expect((await s.me(a)).statusCode).toBe(404);
+    expect((await s.me(b)).json()).toEqual({ position: 1 });
+    expect((await myOrders(a)).map((o) => o.status)).toEqual(['pending']);
+    const aOrder = (await myOrders(a))[0]!;
+    await testPool().query(`UPDATE orders SET expires_at = now() - interval '1 second' WHERE id = $1`, [aOrder.id]);
+    expect((await myOrders(b)).map((o) => o.status)).toEqual(['pending']);
+  });
+
+  it('W4: a bulk release promotes everyone in line order, using the (ticket_type_id, seq) index', async () => {
+    const s = await setup(2500, 300);
+    const ids = await seedWaiters(s.tt, 310);
+    const t0 = Date.now();
+    expect((await call('POST', `/api/orders/${s.held.id}/cancel`, s.holder)).statusCode).toBe(200);
+    const elapsed = Date.now() - t0;
+    const promoted = (await testPool().query(`SELECT user_id FROM orders WHERE user_id = ANY($1::text[]) ORDER BY seq`, [ids])).rows;
+    expect(promoted.map((r) => r.user_id)).toEqual(ids.slice(0, 300));
+    expect(await count('waitlist_entries')).toBe(10);
+    expect(await count(`order_items oi JOIN orders o ON o.id = oi.order_id WHERE o.user_id = ANY($1::text[]) AND oi.quantity = 1`, [ids])).toBe(300);
+    expect(elapsed).toBeLessThan(1500);
+    const idx = await testPool().query(`SELECT indexdef FROM pg_indexes WHERE tablename = 'waitlist_entries'`);
+    expect(idx.rows.map((r) => r.indexdef).join('\n')).toMatch(/\(ticket_type_id, seq\)/);
+  });
+
+  it('W4: a bulk release of a free ticket type issues one paid order and one ticket per person', async () => {
+    const s = await setup(0, 5);
+    const ids = await seedWaiters(s.tt, 3);
+    const tickets = (await testPool().query('SELECT id FROM tickets WHERE order_id = $1', [s.held.id])).rows.map((r) => r.id);
+    const res = await app.inject({
+      method: 'POST', url: `/api/orgs/${s.orgId}/orders/${s.held.id}/refunds`,
+      headers: { ...bearer(s.owner), 'content-type': 'application/json', 'idempotency-key': 'bulk' },
+      payload: JSON.stringify({ ticket_ids: tickets }),
+    });
+    expect(res.statusCode).toBe(201);
+    expect(await count(`orders WHERE user_id = ANY($1::text[]) AND status = 'paid' AND expires_at IS NULL`, [ids])).toBe(3);
+    expect(await count(`tickets t JOIN orders o ON o.id = t.order_id WHERE o.user_id = ANY($1::text[]) AND t.status = 'valid'`, [ids])).toBe(3);
+    expect(await remaining(s.event.id)).toBe(2);
+  });
+});

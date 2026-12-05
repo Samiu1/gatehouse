@@ -18,10 +18,13 @@ export type TicketTypeRow = TicketTypeFields & {
   event_id: string;
   created_at: Date;
   consumed: number;
+  /** W6: people waiting; units they are owed are not on public sale. */
+  waiting: number;
 };
 
 const SELECT = `SELECT tt.id, tt.event_id, tt.name, tt.price_cents, tt.quantity, tt.max_per_order,
-  tt.sales_start, tt.sales_end, tt.created_at, ${consumedSql('tt.id')} AS consumed
+  tt.sales_start, tt.sales_end, tt.created_at, ${consumedSql('tt.id')} AS consumed,
+  (SELECT count(*) FROM waitlist_entries w WHERE w.ticket_type_id = tt.id)::int AS waiting
   FROM ticket_types tt`;
 
 function assertSalesWindow(f: TicketTypeFields): void {
@@ -87,6 +90,6 @@ export async function updateTicketType(
         WHERE id = $1`,
       [ttId, next.name, next.price_cents, next.quantity, next.max_per_order, next.sales_start, next.sales_end],
     );
-    return { ...next, id: ttId, event_id: eventId, created_at: current.created_at, consumed: current.consumed };
+    return { ...next, id: ttId, event_id: eventId, created_at: current.created_at, consumed: current.consumed, waiting: current.waiting };
   });
 }
