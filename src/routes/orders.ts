@@ -13,6 +13,14 @@ import {
   type StoredResponse,
 } from '../services/idempotency.js';
 import { createOrder, mergeLines, validateLines, type OrderLine } from '../services/orders.js';
+import {
+  cancelOrder,
+  DECLINE_CARD,
+  loadOrderFor,
+  orderWithTickets,
+  payOrder,
+  SUCCESS_CARD,
+} from '../services/payments.js';
 
 const MAX_LINES = 100;
 const MAX_LINE_QUANTITY = 1_000_000;
@@ -88,4 +96,33 @@ export async function orderRoutes(app: FastifyInstance): Promise<void> {
     );
     return send(result);
   });
+
+  app.get<{ Params: { orderId: string } }>('/orders/:orderId', async (req) => {
+    const order = await loadOrderFor(app.pool, req.params.orderId, requireUser(req).id, 'view');
+    const full = await orderWithTickets(app.pool, order);
+    return { order: serializeOrder(full.order), tickets: full.tickets.map(serializeTicket) };
+  });
+
+  app.post<{ Params: { orderId: string } }>('/orders/:orderId/pay', async (req) => {
+    const user = requireUser(req);
+    const order = await loadOrderFor(app.pool, req.params.orderId, user.id, 'act');
+    const card = readCard(readBody(req));
+    const paid = await payOrder(app.pool, order, user, card);
+    return { order: serializeOrder(paid.order), tickets: paid.tickets.map(serializeTicket) };
+  });
+
+  app.post<{ Params: { orderId: string } }>('/orders/:orderId/cancel', async (req) => {
+    const order = await loadOrderFor(app.pool, req.params.orderId, requireUser(req).id, 'act');
+    assertKnownFields(readBody(req), []);
+    return { order: serializeOrder(await cancelOrder(app.pool, order)) };
+  });
+}
+
+/** P1, D48: card_number is required; any value other than the two mock cards is invalid_card. */
+function readCard(body: Record<string, unknown>): string {
+  assertKnownFields(body, ['card_number']);
+  if (!('card_number' in body)) throw new AppError('validation_error', 'card_number is required');
+  const card = body.card_number;
+  if (card !== SUCCESS_CARD && card !== DECLINE_CARD) throw new AppError('invalid_card', 'Card number is invalid');
+  return card;
 }

@@ -258,16 +258,16 @@ Order status shown as `expired` whenever `status = 'pending' AND expires_at <= n
 | I3 | Same key, different body -> 409 idempotency_conflict. | Done |
 | I4 | Failed requests (any 4xx including sold_out) don't consume the key. | Done |
 | I5 | Concurrent same key -> exactly one order. | Done |
-| P1 | `POST /api/orders/{orderId}/pay` (buyer) with card_number. `4242424242424242` -> `200 {order, tickets}`. `4000000000000002` -> 402 payment_declined, stays pending. Else 400 invalid_card. | Todo |
-| P2 | Not pending or past expires_at -> 409 invalid_order_state. Concurrent pay never charges twice. | Todo |
-| P3 | Success: one payment ledger entry for total_cents, one ticket per unit with price_cents snapshot, fires order.paid. | Todo |
-| P4 | Never store or log the full card. Store card_last4. | Todo |
-| P5 | Ticket code `randomBytes(24)` base64url. holder_email and holder_name default to the buyer. | Todo |
-| X1 | Past expires_at -> expired, inventory released (waitlist first). Pay or cancel after expires_at -> 409 even before the sweeper runs. | Todo |
-| X2 | `POST /api/orders/{orderId}/cancel` (buyer) on unexpired pending -> `200 {order}`, releases inventory (waitlist first). Else 409 invalid_order_state. | Todo |
-| V1 | `GET /api/orders/{orderId}`: buyer or org member of the event -> `200 {order, tickets}`, else 404. | Todo |
-| V2 | Pay or cancel by org member who isn't the buyer -> 403. Anyone else -> 404. | Todo |
-| V3 | `GET /api/me/orders`, `GET /api/me/tickets` (holder_email_lower = caller email_lower), `GET /api/orgs/{orgId}/orders` (owner, staff). All paginated. | Todo |
+| P1 | `POST /api/orders/{orderId}/pay` (buyer) with card_number. `4242424242424242` -> `200 {order, tickets}`. `4000000000000002` -> 402 payment_declined, stays pending. Else 400 invalid_card. | Done |
+| P2 | Not pending or past expires_at -> 409 invalid_order_state. Concurrent pay never charges twice. | Done |
+| P3 | Success: one payment ledger entry for total_cents, one ticket per unit with price_cents snapshot, fires order.paid. | Done (order.paid webhook lands with W1-W6) |
+| P4 | Never store or log the full card. Store card_last4. | Done |
+| P5 | Ticket code `randomBytes(24)` base64url. holder_email and holder_name default to the buyer. | Done |
+| X1 | Past expires_at -> expired, inventory released (waitlist first). Pay or cancel after expires_at -> 409 even before the sweeper runs. | Done (waitlist promotion lands with Phase 6) |
+| X2 | `POST /api/orders/{orderId}/cancel` (buyer) on unexpired pending -> `200 {order}`, releases inventory (waitlist first). Else 409 invalid_order_state. | Done |
+| V1 | `GET /api/orders/{orderId}`: buyer or org member of the event -> `200 {order, tickets}`, else 404. | Done |
+| V2 | Pay or cancel by org member who isn't the buyer -> 403. Anyone else -> 404. | Done |
+| V3 | `GET /api/me/orders`, `GET /api/me/tickets` (holder_email_lower = caller email_lower), `GET /api/orgs/{orgId}/orders` (owner, staff). All paginated. | Done |
 
 **GOTCHAS**
 - **Idempotency (insert first):** in the transaction, `request_hash = sha256(canonical json)`, then `INSERT INTO idempotency_keys ... ON CONFLICT DO NOTHING RETURNING key`. A concurrent request blocks on the unique index until the first commits or rolls back. 0 rows: read the stored row; hash differs -> 409, else replay status and body. 1 row: do the work, store status and body before commit. Any error rolls back the key too.
@@ -434,6 +434,7 @@ When an addendum drops: log it below, then `/hk-change <text>`. The agent must: 
 
 | Time (ET) | Change | IDs |
 |---|---|---|
+| 12:51 | Pay, cancel, expiry sweeper (1 s, SKIP LOCKED) and order views landed. Pay and cancel lock event (KEY SHARE) then order; an overdue order is marked expired and committed before the 409. Card rules in D48. Waitlist promotion on release and order.paid webhooks still to come | P1-P5, X1-X2, V1-V3 |
 | 12:46 | hk-reviewer fixes (D47): reused key with an invalid body is 400 before 409; replays survive event cancellation; clock read after locks (statement_timestamp) for sales window, holds and expires_at; ticket types matched by id and locked in byte order. Note: idempotency_keys.response_body is TEXT since migration 002; holds expire lazily via the inventory equation (no expireOverdue yet); idempotency key row is taken before the event lock | O5, O6, O8, I2, I3 |
 | 12:36 | Orders and idempotency landed. Insert-first key in the order transaction; replay bodies stored as text (migration 002) so they match byte for byte. Lock order event (KEY SHARE) then ticket types by id; stock read after the locks. Ticket-type and max_per_order checks run after the key lookup (D45). Quantity-edit vs order race tested. order.paid for free orders waits for the webhook outbox | O1-O9, I1-I5, T5 |
 | 12:29 | hk-reviewer fixes: years capped at 9998 so UTC output keeps its format; time zones stored in canonical casing (D44); added Lord_Howe/Sydney DST, limit clamp, concurrent publish and concurrent quantity PATCH tests. Note: T5 race also needs the Phase 4 order path to lock ticket types FOR UPDATE and re-read quantity after the lock | E2, E3, E4, E5, E9, T5 |
