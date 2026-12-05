@@ -65,3 +65,40 @@ export function assertKnownFields(body: Record<string, unknown>, allowed: readon
     }
   }
 }
+
+/** Unicode code points, so emoji count as one character. Cheap bound for huge strings. */
+export function charCount(value: string): number {
+  return [...value].length;
+}
+
+interface StringRule {
+  min: number;
+  max: number;
+  trim?: boolean;
+}
+
+/** Required string field with a length range (D6). Trims when asked. */
+export function requireString(body: Record<string, unknown>, field: string, rule: StringRule): string {
+  const raw = body[field];
+  if (typeof raw !== 'string') throw new AppError('validation_error', `${field} must be a string`);
+  // A code point is at most 2 UTF-16 units: reject very long input before counting.
+  if (raw.length > rule.max * 2 + 64) {
+    throw new AppError('validation_error', `${field} must be at most ${rule.max} characters`);
+  }
+  const value = rule.trim ? raw.trim() : raw;
+  const n = charCount(value);
+  if (n < rule.min || n > rule.max) {
+    throw new AppError('validation_error', `${field} must be ${rule.min} to ${rule.max} characters`);
+  }
+  return value;
+}
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export const EMAIL_MAX = 254;
+
+/** Trimmed email, up to 254 characters, basic local@domain.tld shape (D6). */
+export function requireEmail(body: Record<string, unknown>, field = 'email'): string {
+  const value = requireString(body, field, { min: 3, max: EMAIL_MAX, trim: true });
+  if (!EMAIL_PATTERN.test(value)) throw new AppError('validation_error', `${field} is not a valid email`);
+  return value;
+}

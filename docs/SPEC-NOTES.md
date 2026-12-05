@@ -172,15 +172,15 @@ Order status shown as `expired` whenever `status = 'pending' AND expires_at <= n
 
 | ID | Requirement | Status |
 |---|---|---|
-| A1 | `POST /api/auth/register` (email, password, name) -> `201 {user, token}`. | Todo |
-| A2 | Password 10 to 1,024 chars, else 400. Stored with `crypto.scrypt` (N=16384, r=8, p=1, 16-byte salt, 64-byte key). | Todo |
-| A3 | Email unique case-insensitive via `email_lower`. Duplicate -> 409 email_taken. | Todo |
-| A4 | `POST /api/auth/login` -> `200 {user, token}`. Failure -> 401 unauthenticated, message always "Invalid email or password". | Todo |
-| A5 | When failed logins for that email in the last 60 s are **more than 10** (11 or more), return 429 rate_limited, even with the right password. Attempts 1 to 11 with a wrong password return 401. | Todo |
-| A6 | Token = `randomBytes(32)` base64url, stored SHA-256 hashed in sessions, 24 h expiry. `POST /api/auth/logout` -> 204, revokes that token only. | Todo |
-| A7 | `GET /api/me` -> `200 {user}`. | Todo |
-| A8 | `user` never includes password_hash or tokens. | Todo |
-| A9 | Missing, malformed, expired or revoked bearer -> 401 unauthenticated. | Todo |
+| A1 | `POST /api/auth/register` (email, password, name) -> `201 {user, token}`. | Done |
+| A2 | Password 10 to 1,024 chars, else 400. Stored with `crypto.scrypt` (N=16384, r=8, p=1, 16-byte salt, 64-byte key). | Done |
+| A3 | Email unique case-insensitive via `email_lower`. Duplicate -> 409 email_taken. | Done |
+| A4 | `POST /api/auth/login` -> `200 {user, token}`. Failure -> 401 unauthenticated, message always "Invalid email or password". | Done |
+| A5 | When failed logins for that email in the last 60 s are **more than 10** (11 or more), return 429 rate_limited, even with the right password. Attempts 1 to 11 with a wrong password return 401. | Done |
+| A6 | Token = `randomBytes(32)` base64url, stored SHA-256 hashed in sessions, 24 h expiry. `POST /api/auth/logout` -> 204, revokes that token only. | Done |
+| A7 | `GET /api/me` -> `200 {user}`. | Done |
+| A8 | `user` never includes password_hash or tokens. | Done |
+| A9 | Missing, malformed, expired or revoked bearer -> 401 unauthenticated. | Done |
 
 **GOTCHAS**
 - **Rate limit order:** validate body types (400), count failures in `login_attempts` for the last 60 s, return 429 if more than 10, only then verify the password. Insert a row on each failure.
@@ -434,6 +434,7 @@ When an addendum drops: log it below, then `/hk-change <text>`. The agent must: 
 
 | Time (ET) | Change | IDs |
 |---|---|---|
+| 12:10 | Auth landed. Login limit uses a per-email advisory lock to count and reserve an attempt, so concurrent guesses cannot exceed 11 x 401 | A1-A9 |
 | 11:55 | Shared pipeline landed: auth.ts (401), guards.ts membership (404) and role (403), then readBody/assertKnownFields (400). Every new route uses it and gets its own precedence test | C10, C11 |
 | 11:45 | C6 changed to match SPEC.md: unknown body fields now 400, not ignored (D33). D22 kept after review | C6 |
 | 11:30 | Phase 0 skeleton landed; C10, C11 enforced per route as routes land | C1-C9, C12 |

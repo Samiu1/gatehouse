@@ -15,6 +15,8 @@ declare module 'fastify' {
   interface FastifyRequest {
     /** Resolved in onRequest; null when no valid bearer was sent. */
     user: AuthUser | null;
+    /** SHA-256 of the presented token, for logout. */
+    sessionTokenHash: string | null;
   }
 }
 
@@ -26,24 +28,31 @@ export function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
 
-async function lookupUser(pool: Pool, header: unknown): Promise<AuthUser | null> {
+async function lookupSession(
+  pool: Pool,
+  header: unknown,
+): Promise<{ user: AuthUser; tokenHash: string } | null> {
   if (typeof header !== 'string') return null;
   const match = BEARER_PATTERN.exec(header);
   if (!match) return null;
+  const tokenHash = hashToken(match[1] as string);
   const { rows } = await pool.query<AuthUser>(
     `SELECT u.id, u.email, u.email_lower, u.name, u.created_at
        FROM sessions s JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()`,
-    [hashToken(match[1] as string)],
+    [tokenHash],
   );
-  return rows[0] ?? null;
+  return rows[0] ? { user: rows[0], tokenHash } : null;
 }
 
 /** Step 1 of the error pipeline. Public routes simply ignore req.user. */
 export function installAuth(app: FastifyInstance): void {
   app.decorateRequest('user', null);
+  app.decorateRequest('sessionTokenHash', null);
   app.addHook('onRequest', async (req) => {
-    req.user = await lookupUser(app.pool, req.headers.authorization);
+    const session = await lookupSession(app.pool, req.headers.authorization);
+    req.user = session?.user ?? null;
+    req.sessionTokenHash = session?.tokenHash ?? null;
   });
 }
 

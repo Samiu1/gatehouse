@@ -4,6 +4,7 @@ import type { Pool } from './db/pool.js';
 import { installAuth } from './http/auth.js';
 import { frameworkErrorHandler, installErrorHandling } from './http/errors.js';
 import { installBodyParsers, JSON_BODY_LIMIT } from './http/validate.js';
+import { authRoutes } from './routes/auth.js';
 import { healthRoutes } from './routes/health.js';
 
 declare module 'fastify' {
@@ -51,5 +52,6 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   installErrorHandling(app);
   installAuth(app);
   await app.register(healthRoutes, { prefix: '/api' });
+  await app.register(authRoutes, { prefix: '/api' });
   return app;
 }
