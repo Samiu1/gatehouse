@@ -89,7 +89,10 @@ describe('P1 pay', () => {
       expect(res.statusCode, String(card_number)).toBe(400);
       expect(res.json().error.code).toBe('invalid_card');
     }
-    for (const body of [{}, { card_number: GOOD, cvv: '123' }, '{bad']) {
+    const missing = await s.pay(s.buyer, {});
+    expect(missing.statusCode).toBe(400);
+    expect(missing.json().error.code).toBe('invalid_card');
+    for (const body of [{ card_number: GOOD, cvv: '123' }, '{bad']) {
       const res = await s.pay(s.buyer, body);
       expect(res.statusCode).toBe(400);
       expect(res.json().error.code).toBe('validation_error');
@@ -125,6 +128,14 @@ describe('P2 order state', () => {
     await call('POST', `/api/orders/${c.order.id}/cancel`, c.buyer);
     expect((await c.pay(c.buyer)).json().error.code).toBe('invalid_order_state');
     expect((await c.pay(c.buyer, { card_number: DECLINE })).json().error.code).toBe('invalid_order_state');
+  });
+
+  it('P2: a decline racing a success on one order: one 200, tickets once, order paid', async () => {
+    const s = await setup();
+    const results = await Promise.all([s.pay(s.buyer, { card_number: DECLINE }), s.pay(s.buyer)]);
+    expect(results.map((r) => r.statusCode)).toContain(200);
+    expect(await count('tickets')).toBe(3);
+    expect(await count('ledger_entries')).toBe(1);
   });
 
   it('P2: card format (400) is checked before order state (409)', async () => {
@@ -167,6 +178,68 @@ describe('X1 expiry', () => {
     const s = await setup([{ name: 'One', price_cents: 100, quantity: 2 }]);
     await expireNow(s.order.id);
     await expect(placeOrder(s.event.id, await seedUser(), [{ ticket_type_id: s.tts[0]!.id, quantity: 2 }])).resolves.toBeTruthy();
+  });
+});
+
+describe('X1 deadline races', () => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  /** Hold the order row lock on another connection, as a concurrent pay or cancel would. */
+  async function holdOrderLock(orderId: string) {
+    const client = await testPool().connect();
+    await client.query('BEGIN');
+    await client.query('SELECT id FROM orders WHERE id = $1 FOR UPDATE', [orderId]);
+    return async () => {
+      await client.query('COMMIT');
+      client.release();
+    };
+  }
+
+  it('X1/O7: a pay that waits past expires_at is 409 and a new buyer gets the stock; never oversold', async () => {
+    const s = await setup([{ name: 'Two', price_cents: 1000, quantity: 2 }]);
+    await testPool().query(`UPDATE orders SET expires_at = now() + interval '400 milliseconds' WHERE id = $1`, [s.order.id]);
+    const release = await holdOrderLock(s.order.id);
+    const payA = s.pay(s.buyer);
+    await sleep(800);
+    const buyerB = await seedUser();
+    const orderB = app.inject({
+      method: 'POST', url: `/api/events/${s.event.id}/orders`,
+      headers: { ...bearer(buyerB), 'content-type': 'application/json', 'idempotency-key': 'b' },
+      payload: JSON.stringify({ items: [{ ticket_type_id: s.tts[0]!.id, quantity: 2 }] }),
+    });
+    await sleep(200);
+    await release();
+    const [a, b] = await Promise.all([payA, orderB]);
+    expect(a.statusCode).toBe(409);
+    expect(a.json().error.code).toBe('invalid_order_state');
+    expect(b.statusCode).toBe(201);
+    expect((await call('POST', `/api/orders/${b.json().order.id}/pay`, buyerB, { card_number: GOOD })).statusCode).toBe(200);
+    expect(await count(`tickets WHERE status = 'valid'`)).toBe(2);
+  });
+
+  it('X2: a cancel that waits past expires_at is 409 invalid_order_state and the order is expired', async () => {
+    const s = await setup();
+    await testPool().query(`UPDATE orders SET expires_at = now() + interval '300 milliseconds' WHERE id = $1`, [s.order.id]);
+    const release = await holdOrderLock(s.order.id);
+    const cancel = call('POST', `/api/orders/${s.order.id}/cancel`, s.buyer);
+    await sleep(600);
+    await release();
+    const res = await cancel;
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.code).toBe('invalid_order_state');
+    expect((await testPool().query('SELECT status FROM orders WHERE id = $1', [s.order.id])).rows[0].status).toBe('expired');
+  });
+
+  it('P2/X1: pay racing the sweeper at the deadline: the order ends paid with tickets or expired without', async () => {
+    for (let i = 0; i < 5; i++) {
+      const s = await setup();
+      await testPool().query(`UPDATE orders SET expires_at = now() + interval '30 milliseconds' WHERE id = $1`, [s.order.id]);
+      await sleep(25);
+      const [pay] = await Promise.all([s.pay(s.buyer), expireOverdueOrders(testPool())]);
+      const status = (await testPool().query('SELECT status FROM orders WHERE id = $1', [s.order.id])).rows[0].status;
+      const tickets = await count('tickets WHERE order_id = $1', [s.order.id]);
+      expect(pay.statusCode === 200 ? ['paid', 3] : ['expired', 0]).toEqual([status, tickets]);
+    }
   });
 });
 
@@ -235,6 +308,10 @@ describe('V1/V2 visibility', () => {
     expect((await call('POST', `/api/orders/${s.order.id}/cancel`, s.outsider)).statusCode).toBe(404);
     expect((await call('POST', `/api/orders/${newId()}/pay`, s.buyer, { card_number: GOOD })).statusCode).toBe(404);
     expect((await s.pay(undefined, '{bad')).statusCode).toBe(401);
+    const otherOwner = await seedUser();
+    await seedOrg([{ user: otherOwner, role: 'owner' }]);
+    expect((await s.pay(otherOwner, { card_number: GOOD })).statusCode).toBe(404);
+    expect((await call('POST', `/api/orders/${s.order.id}/cancel`, otherOwner)).statusCode).toBe(404);
     expect((await call('GET', `/api/orders/${s.order.id}`, s.buyer)).json().order.status).toBe('pending');
   });
 
@@ -289,6 +366,11 @@ describe('V3 lists', () => {
     const owner = (await call('GET', `/api/orgs/${s.orgId}/orders`, s.owner)).json();
     expect(owner.items.map((o: { id: string }) => o.id)).toEqual([s.order.id]);
     expect((await call('GET', `/api/orgs/${s.orgId}/orders`, s.staff)).statusCode).toBe(200);
+    const second = await placeOrder(s.event.id, await seedUser(), [{ ticket_type_id: s.tts[0]!.id, quantity: 1 }]);
+    await expireNow(second.id);
+    const p1 = (await call('GET', `/api/orgs/${s.orgId}/orders?limit=1`, s.owner)).json();
+    const p2 = (await call('GET', `/api/orgs/${s.orgId}/orders?limit=1&cursor=${p1.next_cursor}`, s.owner)).json();
+    expect(p2).toMatchObject({ items: [{ id: second.id, status: 'expired' }], next_cursor: null });
     expect((await call('GET', `/api/orgs/${s.orgId}/orders`, other.owner)).statusCode).toBe(404);
     expect((await call('GET', `/api/orgs/${s.orgId}/orders?limit=0`, s.outsider)).statusCode).toBe(404);
     expect((await call('GET', `/api/orgs/${s.orgId}/orders?limit=0`, s.owner)).statusCode).toBe(400);

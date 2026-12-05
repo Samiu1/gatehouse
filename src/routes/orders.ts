@@ -118,10 +118,9 @@ export async function orderRoutes(app: FastifyInstance): Promise<void> {
   });
 }
 
-/** P1, D48: card_number is required; any value other than the two mock cards is invalid_card. */
+/** P1, D50: any value other than the two mock cards, including a missing one, is invalid_card. */
 function readCard(body: Record<string, unknown>): string {
   assertKnownFields(body, ['card_number']);
-  if (!('card_number' in body)) throw new AppError('validation_error', 'card_number is required');
   const card = body.card_number;
   if (card !== SUCCESS_CARD && card !== DECLINE_CARD) throw new AppError('invalid_card', 'Card number is invalid');
   return card;

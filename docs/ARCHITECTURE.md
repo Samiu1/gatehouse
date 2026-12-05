@@ -33,7 +33,9 @@ flowchart LR
 | `src/http/pagination.ts` | HMAC-signed keyset cursors, scoped per endpoint and parent ids |
 | `src/http/auth.ts`, `guards.ts`, `validate.ts` | The 401 -> 404 -> 403 -> 400 pipeline |
 | `src/http/serializers.ts` | Every API and webhook payload, snake_case, `toISOString()` dates |
-| `src/services/inventory.ts` | `remaining()`, `expireOverdue()`, `releaseInventoryAndPromoteWaitlist()` |
+| `src/services/inventory.ts` | `consumedSql()`: the inventory equation, written once and used by every stock read |
+| `src/services/orders.ts`, `payments.ts`, `orderQueries.ts` | Order creation, pay and cancel under the lock order; order and ticket reads |
+| `src/workers/expiry.ts` | Sweeper: every 1 s marks overdue pending orders `expired` (`SKIP LOCKED`) |
 | `src/services/idempotency.ts` | Insert-first replay engine |
 | `src/services/webhooks.ts` | Outbox writer, SSRF checks, pinned delivery |
 | `tests/` | `helpers`, `integration`, `concurrency` |
@@ -41,9 +43,9 @@ flowchart LR
 ## Invariants (never violate)
 1. **Error pipeline:** 401 auth -> 404 resource / parent chain / tenant -> 403 role or ownership -> 400/413 validation -> 409 state -> 402 payment.
 2. **Parent-chain scoping:** nested routes check the full chain in SQL (`tt.event_id = event.id AND event.org_id = org.id`). Mismatch is 404, never 403.
-3. **Global lock order:** orgs -> events -> ticket_types (by id) -> orders (by id) -> tickets (by id) -> waitlist_entries. This order prevents deadlocks.
-4. **Inventory equation:** `consumed = tickets(valid, checked_in) + qty of pending orders with expires_at > now()`; `remaining = max(0, quantity - consumed)`.
-5. **One release engine:** expiry, order cancel and refunds all call `releaseInventoryAndPromoteWaitlist(tx, ...)` in the same transaction. Event cancellation releases without promoting.
+3. **Global lock order:** idempotency key -> orgs -> events -> ticket_types (by id, `COLLATE "C"`) -> orders (by id) -> tickets (by id) -> waitlist_entries. This order prevents deadlocks. Pay and cancel share-lock the order's ticket types before the order, so a new order cannot resell a hold while it is being paid.
+4. **Inventory equation:** `consumed = tickets(valid, checked_in) + qty of pending orders with expires_at > statement_timestamp()`; `remaining = max(0, quantity - consumed)`. Clocks are read in a statement issued after the row locks, never at transaction start.
+5. **Release is lazy:** a hold stops counting the moment its order leaves `pending` or passes `expires_at`; there is no separate release step to forget. Waitlist promotion (Phase 6) will run in the same transaction as each expiry, cancel and refund. Event cancellation releases without promoting.
 
 ## Data model
 Opaque IDs: 16 random bytes, base64url, stored as TEXT. Each paginated table has a `seq BIGSERIAL` tie-breaker for `(created_at, seq)` keyset pagination.

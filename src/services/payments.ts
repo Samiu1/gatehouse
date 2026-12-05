@@ -37,14 +37,24 @@ export async function loadOrderFor(
 type Locked = { order: OrderRow; expired: boolean };
 
 /**
- * Lock order: event (KEY SHARE, so cancellation cannot interleave), then the order.
- * The clock is read after the lock (D47).
+ * Global lock order: event (KEY SHARE, so cancellation cannot interleave), then
+ * the order's ticket types (SHARE, in byte order of id), then the order.
+ * Holding the ticket types means order creation cannot count this hold as
+ * expired and resell its stock while this pay is still deciding. Expiry is
+ * judged in a later statement, so the clock is read after every lock is held.
  */
 async function lockOrder(tx: Tx, order: OrderRow): Promise<Locked> {
   await tx.query('SELECT 1 FROM events WHERE id = $1 FOR KEY SHARE', [order.event_id]);
+  await tx.query(
+    `SELECT 1 FROM ticket_types
+      WHERE id IN (SELECT ticket_type_id FROM order_items WHERE order_id = $1)
+      ORDER BY id COLLATE "C" FOR SHARE`,
+    [order.id],
+  );
+  await tx.query('SELECT 1 FROM orders WHERE id = $1 FOR UPDATE', [order.id]);
   const { rows } = await tx.query<OrderRow & { expired: boolean }>(
     `SELECT o.*, (o.status = 'pending' AND o.expires_at <= statement_timestamp()) AS expired
-       FROM orders o WHERE o.id = $1 FOR UPDATE`,
+       FROM orders o WHERE o.id = $1`,
     [order.id],
   );
   const row = rows[0] as OrderRow & { expired: boolean };
