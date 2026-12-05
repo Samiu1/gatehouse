@@ -36,6 +36,7 @@ flowchart LR
 | `src/services/inventory.ts` | `consumedSql()`: the inventory equation, written once and used by every stock read |
 | `src/services/orders.ts`, `payments.ts`, `orderQueries.ts` | Order creation, pay and cancel under the lock order; order and ticket reads |
 | `src/workers/expiry.ts` | Sweeper: every 1 s marks overdue pending orders `expired` (`SKIP LOCKED`) |
+| `src/routes/attendeeImport.ts`, `src/services/attendeeImport.ts`, `src/http/csvParse.ts` | Phase 10: CSV import (multipart, RFC 4180 parsing, row validation, comp tickets under the order lock order) |
 | `src/services/webhooks.ts`, `ssrf.ts`, `src/workers/webhooks.ts` | Phase 8: webhook management and the transactional outbox (`fireWebhooks`), SSRF checks with a pinned address, and the leased delivery worker with backoff |
 | `src/services/attendees.ts`, `src/http/csv.ts` | Phase 7: check-in (conditional UPDATE), attendee search, CSV export rows and formula-safe cells |
 | `src/services/waitlist.ts` | Phase 6: join, leave, position, and `promoteWaitlist`, the one promotion helper used by cancel, refund, the sweeper and order creation |

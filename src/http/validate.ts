@@ -114,7 +114,7 @@ export function requireString(body: Record<string, unknown>, field: string, rule
   return value;
 }
 
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export const EMAIL_MAX = 254;
 
 /** Trimmed email, up to 254 characters, basic local@domain.tld shape (D6). */

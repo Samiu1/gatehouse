@@ -380,12 +380,12 @@ GOTCHA: test an SVG renamed `.png` with `Content-Type: image/png` -> 400.
 
 | ID | Requirement | Status |
 |---|---|---|
-| CI1 | `POST .../attendees/import` (owner, staff), multipart `file` -> `200 {imported, errors}`. Missing file or required headers -> 400. Cancelled event -> 409 event_cancelled. | Todo |
-| CI2 | UTF-8, strip BOM, header `email,name,ticket_type` (ticket type by name). | Todo |
-| CI3 | Valid row -> one comp ticket (price 0, no order, no ledger). | Todo |
-| CI4 | Invalid rows skipped as `errors: [{row, reason}]`, row counts data rows from 1. | Todo |
-| CI5 | Valid rows exceed remaining for any type -> 409 sold_out, nothing created. | Todo |
-| CI6 | Over 1,048,576 bytes or over 1,000 rows -> 413. | Todo |
+| CI1 | `POST .../attendees/import` (owner, staff), multipart `file` -> `200 {imported, errors}`. Missing file or required headers -> 400. Cancelled event -> 409 event_cancelled. | Done |
+| CI2 | UTF-8, strip BOM, header `email,name,ticket_type` (ticket type by name). | Done |
+| CI3 | Valid row -> one comp ticket (price 0, no order, no ledger). | Done |
+| CI4 | Invalid rows skipped as `errors: [{row, reason}]`, row counts data rows from 1. | Done |
+| CI5 | Valid rows exceed remaining for any type -> 409 sold_out, nothing created. | Done |
+| CI6 | Over 1,048,576 bytes or over 1,000 rows -> 413. | Done |
 
 GOTCHA: same locking as orders (ticket types by id, expire holds first) in one transaction. Store names verbatim; sanitize only on export.
 
@@ -442,7 +442,7 @@ Source: Addendum A text (Dec 5, 2026), received in the session; the committed SP
 | AD6 | `events.team_id` on create and PATCH, on every event object. Other-org team 404. Staff in teams may only set a team they cover (else 403). Changing team_id: owner, or lead of the current AND the new team; leads cannot move to null; anyone else who can see the event 403. | Done |
 | AD7 | Removing a user from the org removes all their team memberships. | Done |
 | AD8 | `src/services/access.ts`: isOwner, coveredTeamIds (teams the user belongs to plus descendants, recursive CTE), canSeeEvent, leadsEvent, and a SQL fragment for event lists. Owner: everything. Staff in no team: everything. Staff in teams: team_id IS NULL OR team_id in the covered set. leadsEvent is false for team_id NULL. | Done |
-| AD9 | Every route that takes an event or something inside it returns 404 when the caller can't see the event (orders, pay and cancel by staff, tickets, check-in, attendees, CSV, covers). Buyers and public routes unaffected. | Done for built routes (events, ticket types, orders, pay, cancel, refunds, event cancel, check-in, attendees, CSV export); covers and import come with Phases 9, 10 |
+| AD9 | Every route that takes an event or something inside it returns 404 when the caller can't see the event (orders, pay and cancel by staff, tickets, check-in, attendees, CSV, covers). Buyers and public routes unaffected. | Done for built routes (events, ticket types, orders, pay, cancel, refunds, event cancel, check-in, attendees, CSV export); CSV import (Phase 10); covers come with Phase 9 |
 | AD10 | Lists filtered by the same rule: org events, org orders, attendees, CSV export, ledger. | Done (org events, org orders, ledger, attendees, CSV export) |
 | AD11 | Leads may refund and view the ledger (entries and summary limited to events they lead) for events they lead; staff who don't lead the event still get 403. | Done (refunds, ledger and summary scoped to led events; event cancel stays owner-only) |
 | AD12 | Webhooks: created_by and scope (owner or lead) fixed at creation; owner webhooks get everything; lead webhooks only get events the creator leads at fire time; leads list, delete and see deliveries only for their own webhooks (others 404). | Done |
@@ -468,6 +468,7 @@ When an addendum drops: log it below, then `/hk-change <text>`. The agent must: 
 
 | Time (ET) | Change | IDs |
 |---|---|---|
+| 14:59 | Phase 10: CSV import (`POST .../attendees/import`, multipart `file`) issuing comp tickets in one transaction with order-creation lock order; header any order/case, BOM stripped, UTF-8 only, row errors by data row, whole-file 409 sold_out, 413 over 1 MiB or 1,000 rows. Added @fastify/multipart (scoped to this route). D89 | CI1-CI6, AD9 |
 | 14:52 | Phase 8 re-review fixes: compose env values are `${VAR:-default}` so graders can override ORDER_HOLD_SECONDS, WEBHOOK_RETRY_BASE_SECONDS and WEBHOOK_ALLOWED_HOSTS; WEBHOOK_RETRY_BASE_SECONDS accepts 0 and fractions; delivery closes the connection as soon as the status arrives. D88 | C4, H6 |
 | 14:43 | Phase 8 review fixes: delivery runs as a fair pool (64 in flight, 4 per org) so one org's slow receivers cannot stall others; fireWebhooks key-shares webhook rows so a concurrent DELETE cannot fail a payment with 500; DNS for SSRF checks uses c-ares with a 3 s deadline instead of the libuv thread pool. D85-D87 | H5, H7, H9 |
 | 14:32 | Phase 8: webhooks (create, list, delete, deliveries), transactional outbox fired from pay, free orders, refunds, event cancel, check-in and waitlist promotion; leased delivery worker with backoff; SSRF checks at registration and delivery with a pinned address; lead webhooks (AD12). Migration 005, ipaddr.js dependency. D80-D84. AT2 test data made deterministic after one unreproduced failure | H1-H9, AD12, R7, X3, W4, K1 |

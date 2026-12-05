@@ -4,6 +4,7 @@ import type { Pool } from './db/pool.js';
 import { installAuth } from './http/auth.js';
 import { frameworkErrorHandler, installErrorHandling } from './http/errors.js';
 import { installBodyParsers, JSON_BODY_LIMIT } from './http/validate.js';
+import { attendeeImportRoutes } from './routes/attendeeImport.js';
 import { attendeeRoutes } from './routes/attendees.js';
 import { authRoutes } from './routes/auth.js';
 import { eventRoutes } from './routes/events.js';
@@ -72,6 +73,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   await app.register(refundRoutes, { prefix: '/api' });
   await app.register(waitlistRoutes, { prefix: '/api' });
   await app.register(attendeeRoutes, { prefix: '/api' });
+  await app.register(attendeeImportRoutes, { prefix: '/api' });
   await app.register(webhookRoutes, { prefix: '/api' });
   return app;
 }

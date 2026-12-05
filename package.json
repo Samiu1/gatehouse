@@ -13,6 +13,7 @@
     "test:db": "docker compose -f docker-compose.test.yml up -d --wait"
   },
   "dependencies": {
+    "@fastify/multipart": "^9.4.0",
     "fastify": "^5.12.8",
     "ipaddr.js": "^2.5.0",
     "luxon": "^3.7.2",
