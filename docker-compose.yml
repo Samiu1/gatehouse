@@ -1,0 +1,41 @@
+# Dev defaults only. No .env file needed (C1, C4).
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: gatehouse
+      POSTGRES_PASSWORD: gatehouse-dev-password
+      POSTGRES_DB: gatehouse
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gatehouse -d gatehouse"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  app:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      PORT: "8080"
+      DATABASE_URL: postgres://gatehouse:gatehouse-dev-password@db:5432/gatehouse
+      CURSOR_SECRET: dev-only-cursor-secret-change-me
+      ORDER_HOLD_SECONDS: "600"
+      WEBHOOK_RETRY_BASE_SECONDS: "2"
+      WEBHOOK_ALLOWED_HOSTS: ""
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/api/health || exit 1"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
+    restart: unless-stopped
+
+volumes:
+  pgdata:

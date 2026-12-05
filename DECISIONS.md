@@ -35,3 +35,4 @@ Judgment calls where the spec is silent. The hidden tests only check behaviour t
 | D29 | CSV import edge cases | Missing file or required headers returns 400. Cancelled event returns 409 `event_cancelled`. | Clear failure for malformed files. |
 | D30 | CSV export safety | Cells starting with `=`, `+`, `-`, `@`, tab, CR or LF get a leading `'`. All fields RFC 4180 quoted. | Prevents formula injection in Excel and Sheets. |
 | D31 | Pagination | Keyset on `(created_at, seq)`. Cursors are HMAC-signed and scoped to their endpoint and parent ids. | Stable order; forged or reused cursors return 400. |
+| D32 | Server-side errors | Unhandled errors return 500 `internal_error` with a generic message. `GET /api/health` returns 503 `service_unavailable` when the database does not answer. Malformed percent-encoding in a path returns 404 `not_found`. | The spec's code table covers client errors only; these keep the same error shape and never leak internals. |

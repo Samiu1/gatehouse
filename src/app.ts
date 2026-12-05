@@ -1,0 +1,53 @@
+import Fastify, { type FastifyInstance } from 'fastify';
+import type { Config } from './config.js';
+import type { Pool } from './db/pool.js';
+import { frameworkErrorHandler, installErrorHandling } from './http/errors.js';
+import { installBodyParsers, JSON_BODY_LIMIT } from './http/validate.js';
+import { healthRoutes } from './routes/health.js';
+
+declare module 'fastify' {
+  interface FastifyInstance {
+    pool: Pool;
+    config: Config;
+  }
+}
+
+/** C12: never log credentials, card numbers, secrets or tokens. */
+export const REDACT_PATHS = [
+  'req.headers.authorization',
+  '*.password',
+  '*.card_number',
+  '*.secret',
+  '*.token',
+];
+
+export interface AppDeps {
+  pool: Pool;
+  config: Config;
+  /** false disables logging; a stream captures it (tests). */
+  logger?: false | { stream?: { write(msg: string): void }; level?: string };
+}
+
+function loggerOptions(deps: AppDeps) {
+  if (deps.logger === false) return false;
+  return {
+    level: deps.logger?.level ?? process.env.LOG_LEVEL ?? 'info',
+    redact: { paths: REDACT_PATHS, censor: '[redacted]' },
+    ...(deps.logger?.stream ? { stream: deps.logger.stream } : {}),
+  };
+}
+
+/** Build the app without listening. Routes are registered under /api (C2). */
+export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
+  const app = Fastify({
+    logger: loggerOptions(deps),
+    bodyLimit: JSON_BODY_LIMIT,
+    frameworkErrors: frameworkErrorHandler,
+  });
+  app.decorate('pool', deps.pool);
+  app.decorate('config', deps.config);
+  installBodyParsers(app);
+  installErrorHandling(app);
+  await app.register(healthRoutes, { prefix: '/api' });
+  return app;
+}
