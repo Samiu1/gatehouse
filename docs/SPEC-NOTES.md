@@ -434,6 +434,7 @@ When an addendum drops: log it below, then `/hk-change <text>`. The agent must: 
 
 | Time (ET) | Change | IDs |
 |---|---|---|
+| 12:29 | hk-reviewer fixes: years capped at 9998 so UTC output keeps its format; time zones stored in canonical casing (D44); added Lord_Howe/Sydney DST, limit clamp, concurrent publish and concurrent quantity PATCH tests. Note: T5 race also needs the Phase 4 order path to lock ticket types FOR UPDATE and re-read quantity after the lock | E2, E3, E4, E5, E9, T5 |
 | 12:19 | Events and ticket types landed (luxon for zones). Description optional (D40); sales times need Z or +00:00, null clears (D41); NUL in text fields is 400, long or NUL login emails no longer 500 (D42); public `?org` rules (D43) | E1-E12, T1-T6 |
 | 12:13 | hk-reviewer fixes: org list ordered by org creation (D39 replaces D37); add-member runs under the org lock with an owner re-check; insert and read are one statement (no 500 on a concurrent removal) | M3, M6 |
 | 12:05 | Orgs and members landed. GET /api/orgs ordered by join time (D37). Member PATCH/DELETE lock the org row and check last_owner before re-checking the caller's role, so mutual demotion gives 200 + 409 (D38) | M1-M10 |

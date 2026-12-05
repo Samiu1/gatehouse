@@ -2,7 +2,7 @@ import { AppError } from '../http/errors.js';
 import { requireInt, requireString } from '../http/validate.js';
 import type { EventFields } from '../services/events.js';
 import type { TicketTypeFields } from '../services/ticketTypes.js';
-import { isIanaZone, parseUtcTimestamp } from '../time.js';
+import { canonicalZone, isIanaZone, parseUtcTimestamp } from '../time.js';
 
 type Body = Record<string, unknown>;
 
@@ -18,7 +18,7 @@ function requireZone(body: Body): string {
   if (typeof zone !== 'string' || !isIanaZone(zone)) {
     throw new AppError('validation_error', 'timezone must be an IANA time zone name');
   }
-  return zone;
+  return canonicalZone(zone);
 }
 
 function requireLocal(body: Body, field: 'starts_at_local' | 'ends_at_local'): string {

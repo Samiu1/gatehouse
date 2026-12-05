@@ -124,6 +124,25 @@ describe('E2/E3 time zone and local format', () => {
     }
   });
 
+  it('E3: years past 9998 are 400, so UTC output always keeps the YYYY-MM-DDTHH:mm:ss.sssZ shape', async () => {
+    const t = await seedTenant();
+    const far = { timezone: 'Pacific/Pago_Pago', starts_at_local: '9999-12-31T20:00', ends_at_local: '9999-12-31T22:00' };
+    const res = await call('POST', t.base, t.owner, { ...EVENT_BODY, ...far });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('validation_error');
+    const ok = await createEvent(t.base, t.owner, { starts_at_local: '9998-12-31T10:00', ends_at_local: '9998-12-31T12:00' });
+    expect(ok.starts_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  });
+
+  it('E2: time zone names are stored in canonical IANA casing', async () => {
+    const t = await seedTenant();
+    expect((await createEvent(t.base, t.owner, { timezone: 'america/toronto' })).timezone).toBe('America/Toronto');
+    expect((await createEvent(t.base, t.owner, { timezone: 'utc' })).timezone).toBe('UTC');
+    const e = await createEvent(t.base, t.owner);
+    const res = await call('PATCH', `${t.base}/${e.id}`, t.owner, { timezone: 'EUROPE/LONDON' });
+    expect(res.json().event.timezone).toBe('Europe/London');
+  });
+
   it('E3: seconds are optional and local times are echoed exactly as sent', async () => {
     const t = await seedTenant();
     const event = await createEvent(t.base, t.owner, { starts_at_local: '2027-06-10T19:00:30' });
@@ -160,6 +179,19 @@ describe('E4/E5/E6 DST and ordering', () => {
       });
       expect(event.starts_at, timezone).toBe(utc);
     }
+  });
+
+  it('E4/E5: half-hour and southern-hemisphere DST shifts', async () => {
+    const t = await seedTenant();
+    const lh = { timezone: 'Australia/Lord_Howe', ends_at_local: '2027-12-01T00:00' };
+    const gap = await call('POST', t.base, t.owner, { ...EVENT_BODY, ...lh, starts_at_local: '2027-10-03T02:15' });
+    expect(gap.json().error.code).toBe('invalid_local_time');
+    expect((await createEvent(t.base, t.owner, { ...lh, starts_at_local: '2027-04-04T01:45' })).starts_at)
+      .toBe('2027-04-03T14:45:00.000Z');
+    const syd = await call('POST', t.base, t.owner, {
+      ...EVENT_BODY, timezone: 'Australia/Sydney', starts_at_local: '2027-10-03T02:30', ends_at_local: '2027-12-01T00:00',
+    });
+    expect(syd.json().error.code).toBe('invalid_local_time');
   });
 
   it('E6: ends_at must be after starts_at', async () => {
@@ -299,6 +331,17 @@ describe('E9 publish', () => {
   });
 });
 
+describe('E9 concurrency', () => {
+  it('E9: concurrent publishes all return 200 published', async () => {
+    const t = await seedTenant();
+    const event = await createEvent(t.base, t.owner);
+    await addTicketType(t.base, event.id, t.owner);
+    const results = await Promise.all(Array.from({ length: 8 }, () => call('POST', `${t.base}/${event.id}/publish`, t.owner)));
+    expect(results.map((r) => r.statusCode)).toEqual(Array(8).fill(200));
+    expect(new Set(results.map((r) => r.json().event.status))).toEqual(new Set(['published']));
+  });
+});
+
 describe('E10 cancelled events', () => {
   it('E10: edit, publish, ticket type add and edit are 409 event_cancelled', async () => {
     const t = await seedTenant();
@@ -376,6 +419,8 @@ describe('E11/E12 public routes', () => {
     const p2 = (await call('GET', `/api/events?limit=2&cursor=${p1.next_cursor}`)).json();
     expect([...p1.items, ...p2.items].map((e: { id: string }) => e.id)).toEqual(ids);
     expect((await call('GET', '/api/events?limit=0')).statusCode).toBe(400);
+    expect((await call('GET', '/api/events?limit=1000')).json().items).toHaveLength(3);
+    expect((await call('GET', `${t.base}?limit=1000`, t.owner)).statusCode).toBe(200);
     expect((await call('GET', '/api/events?cursor=x.y')).statusCode).toBe(400);
     expect((await call('GET', `/api/events?org=abc&cursor=${p1.next_cursor}`)).statusCode).toBe(400);
     expect((await call('GET', '/api/events?org=a&org=b')).statusCode).toBe(400);

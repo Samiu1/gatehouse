@@ -166,6 +166,18 @@ describe('T5 and patch ticket type', () => {
     expect(exact.json().ticket_type).toMatchObject({ quantity: 5, remaining: 0 });
   });
 
+  it('T5: concurrent quantity patches leave one consistent value, never below consumed', async () => {
+    const s = await setup();
+    const tt = (await s.create({ quantity: 50 })).json().ticket_type;
+    await seedTickets(s.event.id, tt.id, 10);
+    const qs = [5, 9, 10, 20, 30, 8, 40, 12];
+    const results = await Promise.all(qs.map((quantity) => call('PATCH', `${s.url}/${tt.id}`, s.owner, { quantity })));
+    expect(results.map((r) => r.statusCode)).toEqual(qs.map((q) => (q < 10 ? 409 : 200)));
+    const final = (await call('GET', `${s.base}/${s.event.id}`, s.owner)).json().ticket_types[0];
+    expect(final.quantity).toBeGreaterThanOrEqual(10);
+    expect(final.remaining).toBe(final.quantity - 10);
+  });
+
   it('T5: overdue holds do not block lowering the quantity', async () => {
     const s = await setup();
     const tt = (await s.create({ quantity: 10 })).json().ticket_type;
