@@ -80,6 +80,8 @@ describe('O1 create order', () => {
     })).json().event;
     const buyer = await seedUser();
     expect((await order(s.event.id, undefined, '{bad', null)).statusCode).toBe(401);
+    const bogus = { id: buyer.id, email: buyer.email, token: 'x'.repeat(43) };
+    expect((await order(s.event.id, bogus, { items: [line(tt0(s), 1)] })).statusCode).toBe(401);
     for (const id of [draft.id, newId(), 'nope']) {
       const res = await order(id, buyer, '{bad', null);
       expect(res.statusCode, id).toBe(404);
@@ -248,6 +250,41 @@ describe('T5/O7 quantity edits racing orders', () => {
   });
 });
 
+describe('O8 hold timing', () => {
+  it('O8: expires_at counts from when the order is placed, not from when the request started waiting', async () => {
+    const s = await setup();
+    const client = await testPool().connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT id FROM ticket_types WHERE id = $1 FOR UPDATE', [tt0(s)]);
+      const pending = order(s.event.id, await seedUser(), { items: [line(tt0(s), 1)] });
+      await new Promise((r) => setTimeout(r, 1500));
+      await client.query('COMMIT');
+      const res = await pending;
+      const done = Date.now();
+      expect(Date.parse(res.json().order.expires_at) - done).toBeGreaterThan(599_000);
+    } finally {
+      client.release();
+    }
+  });
+
+  it('O6: a hold that expires while the order waits for the lock no longer counts', async () => {
+    const s = await setup([{ quantity: 1 }]);
+    await seedHold({ orgId: s.orgId, eventId: s.event.id, ticketTypeId: tt0(s), userId: s.owner.id, quantity: 1 }, 1);
+    const client = await testPool().connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT id FROM ticket_types WHERE id = $1 FOR UPDATE', [tt0(s)]);
+      const pending = order(s.event.id, await seedUser(), { items: [line(tt0(s), 1)] });
+      await new Promise((r) => setTimeout(r, 1800));
+      await client.query('COMMIT');
+      expect((await pending).statusCode).toBe(201);
+    } finally {
+      client.release();
+    }
+  });
+});
+
 describe('O9 free orders', () => {
   it('O9: total 0 is paid at once with one ticket per unit and no ledger entry', async () => {
     const s = await setup([{ name: 'Free', price_cents: 0, quantity: 10 }]);
@@ -317,6 +354,45 @@ describe('I2-I5 idempotency', () => {
     expect((await order(s.event.id, await seedUser(), { items: [line(tt0(s), 1)] }, 'k')).statusCode).toBe(201);
   });
 
+  it('I3: a reused key with a different body that fails a 400 check gets the 400, not 409', async () => {
+    const s = await setup([{ max_per_order: 2 }]);
+    const other = await setup();
+    const buyer = await seedUser();
+    expect((await order(s.event.id, buyer, { items: [line(tt0(s), 1)] }, 'k')).statusCode).toBe(201);
+    const over = await order(s.event.id, buyer, { items: [line(tt0(s), 3)] }, 'k');
+    expect(over.statusCode).toBe(400);
+    expect(over.json().error.code).toBe('max_per_order_exceeded');
+    const foreign = await order(s.event.id, buyer, { items: [line(tt0(other), 1)] }, 'k');
+    expect(foreign.statusCode).toBe(400);
+    expect(foreign.json().error.code).toBe('validation_error');
+  });
+
+  it('I2: a replay still returns the original 201 after the event is cancelled; a new body gets 404', async () => {
+    const s = await setup();
+    const buyer = await seedUser();
+    const first = await order(s.event.id, buyer, { items: [line(tt0(s), 1)] }, 'k');
+    await setStatus(s.event.id, 'cancelled');
+    const again = await order(s.event.id, buyer, { items: [line(tt0(s), 1)] }, 'k');
+    expect(again.statusCode).toBe(201);
+    expect(again.body).toBe(first.body);
+    expect((await order(s.event.id, buyer, { items: [line(tt0(s), 2)] }, 'k')).statusCode).toBe(404);
+    expect((await order(s.event.id, await seedUser(), { items: [line(tt0(s), 1)] }, 'k')).statusCode).toBe(404);
+  });
+
+  it('I3: concurrent requests with one key and different bodies create one order; losers get 409', async () => {
+    const s = await setup();
+    const buyer = await seedUser();
+    const results = await Promise.all(
+      [1, 2, 3, 4, 5, 1, 2, 3].map((q) => order(s.event.id, buyer, { items: [line(tt0(s), q)] }, 'mixed')),
+    );
+    expect(await count('orders')).toBe(1);
+    const winner = results.find((r) => r.statusCode === 201)!;
+    const qty = winner.json().order.items[0].quantity;
+    for (const [i, r] of results.entries()) {
+      expect(r.statusCode).toBe([1, 2, 3, 4, 5, 1, 2, 3][i] === qty ? 201 : 409);
+    }
+  });
+
   it('I4: failed requests (sold_out, max_per_order, validation) do not use up the key', async () => {
     const s = await setup([{ quantity: 1, max_per_order: 5 }]);
     const buyer = await seedUser();
@@ -345,6 +421,16 @@ describe('I2-I5 idempotency', () => {
     const s = await setup([{ price_cents: 0 }]);
     const buyer = await seedUser();
     await Promise.all(Array.from({ length: 10 }, () => order(s.event.id, buyer, { items: [line(tt0(s), 2)] }, 'free')));
+    expect(await count('tickets')).toBe(2);
+  });
+
+  it('I2: replaying a free order returns the same tickets and issues no more', async () => {
+    const s = await setup([{ price_cents: 0 }]);
+    const buyer = await seedUser();
+    const first = await order(s.event.id, buyer, { items: [line(tt0(s), 2)] }, 'f');
+    const again = await order(s.event.id, buyer, { items: [line(tt0(s), 2)] }, 'f');
+    expect(again.body).toBe(first.body);
+    expect(again.json().tickets).toHaveLength(2);
     expect(await count('tickets')).toBe(2);
   });
 });

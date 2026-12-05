@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { Tx } from '../db/pool.js';
+import type { Pool, Tx } from '../db/pool.js';
 import { AppError } from '../http/errors.js';
 
 /** A response kept as the exact bytes sent, so replays are identical (I2). */
@@ -31,6 +31,8 @@ export async function withIdempotency(
   tx: Tx,
   id: { userId: string; scope: string; key: string; hash: string },
   work: () => Promise<StoredResponse>,
+  /** Runs before a 409 conflict, so a body that is also invalid gets its 400 first (precedence). */
+  beforeConflict: () => Promise<void> = async () => {},
 ): Promise<StoredResponse> {
   const inserted = await tx.query(
     `INSERT INTO idempotency_keys (user_id, scope, key, request_hash) VALUES ($1, $2, $3, $4)
@@ -44,6 +46,7 @@ export async function withIdempotency(
     );
     const stored = rows[0];
     if (!stored || stored.request_hash !== id.hash) {
+      await beforeConflict();
       throw new AppError('idempotency_conflict', 'Idempotency-Key was already used with a different request');
     }
     return { status: stored.status_code, body: stored.response_body };
@@ -54,4 +57,17 @@ export async function withIdempotency(
     [id.userId, id.scope, id.key, result.status, result.body],
   );
   return result;
+}
+
+/** I2: a finished response stored under this exact key and request, or null. */
+export async function findReplay(
+  db: Pool,
+  id: { userId: string; scope: string; key: string; hash: string },
+): Promise<StoredResponse | null> {
+  const { rows } = await db.query<{ status_code: number; response_body: string }>(
+    `SELECT status_code, response_body FROM idempotency_keys
+      WHERE user_id = $1 AND scope = $2 AND key = $3 AND request_hash = $4 AND status_code IS NOT NULL`,
+    [id.userId, id.scope, id.key, id.hash],
+  );
+  return rows[0] ? { status: rows[0].status_code, body: rows[0].response_body } : null;
 }

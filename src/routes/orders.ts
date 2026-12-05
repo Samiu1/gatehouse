@@ -1,12 +1,18 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { withTx } from '../db/pool.js';
 import { requireUser } from '../http/auth.js';
 import { AppError } from '../http/errors.js';
 import { serializeOrder, serializeTicket } from '../http/serializers.js';
 import { assertKnownFields, readBody, requireInt } from '../http/validate.js';
 import { isId } from '../ids.js';
-import { hashRequest, requireIdempotencyKey, withIdempotency } from '../services/idempotency.js';
-import { createOrder, mergeLines, type OrderLine } from '../services/orders.js';
+import {
+  findReplay,
+  hashRequest,
+  requireIdempotencyKey,
+  withIdempotency,
+  type StoredResponse,
+} from '../services/idempotency.js';
+import { createOrder, mergeLines, validateLines, type OrderLine } from '../services/orders.js';
 
 const MAX_LINES = 100;
 const MAX_LINE_QUANTITY = 1_000_000;
@@ -30,29 +36,56 @@ function readLines(body: Record<string, unknown>): OrderLine[] {
   });
 }
 
-async function assertPublished(app: FastifyInstance, eventId: unknown): Promise<string> {
-  if (!isId(eventId)) throw new AppError('not_found', 'Not found');
+async function isPublished(app: FastifyInstance, eventId: unknown): Promise<boolean> {
+  if (!isId(eventId)) return false;
   const { rowCount } = await app.pool.query(`SELECT 1 FROM events WHERE id = $1 AND status = 'published'`, [eventId]);
-  if (!rowCount) throw new AppError('not_found', 'Not found');
-  return eventId;
+  return rowCount === 1;
+}
+
+/** Parse body and key; for an unpublished event any parse failure is just the 404. */
+function parseRequest(req: FastifyRequest, eventId: string) {
+  const lines = mergeLines(readLines(readBody(req)));
+  const key = requireIdempotencyKey(req.headers['idempotency-key']);
+  const hash = hashRequest({ event_id: eventId, items: lines.map((l) => [l.ticket_type_id, l.quantity]) });
+  return { lines, key, hash };
+}
+
+function tryParseRequest(req: FastifyRequest, eventId: unknown) {
+  if (!isId(eventId)) return null;
+  try {
+    return parseRequest(req, eventId);
+  } catch {
+    return null;
+  }
 }
 
 export async function orderRoutes(app: FastifyInstance): Promise<void> {
   app.post<{ Params: { eventId: string } }>('/events/:eventId/orders', async (req, reply) => {
     const user = requireUser(req);
-    const eventId = await assertPublished(app, req.params.eventId);
-    const lines = mergeLines(readLines(readBody(req)));
-    const key = requireIdempotencyKey(req.headers['idempotency-key']);
-    const hash = hashRequest({ event_id: eventId, items: lines.map((l) => [l.ticket_type_id, l.quantity]) });
+    const { eventId } = req.params;
+    const send = (r: StoredResponse) => reply.status(r.status).type('application/json; charset=utf-8').send(r.body);
+    if (!(await isPublished(app, eventId))) {
+      // I2 before O2: a finished request replays even if the event has since been cancelled.
+      const parsed = tryParseRequest(req, eventId);
+      const replay = parsed && (await findReplay(app.pool, { userId: user.id, scope: ORDER_SCOPE, ...parsed }));
+      if (replay) return send(replay);
+      throw new AppError('not_found', 'Not found');
+    }
+    const { lines, key, hash } = parseRequest(req, eventId as string);
     const result = await withTx(app.pool, (tx) =>
-      withIdempotency(tx, { userId: user.id, scope: ORDER_SCOPE, key, hash }, async () => {
-        const { order, tickets } = await createOrder(tx, {
-          eventId, buyer: user, lines, holdSeconds: app.config.orderHoldSeconds,
-        });
-        const body = JSON.stringify({ order: serializeOrder(order), tickets: tickets.map(serializeTicket) });
-        return { status: 201, body };
-      }),
+      withIdempotency(
+        tx,
+        { userId: user.id, scope: ORDER_SCOPE, key, hash },
+        async () => {
+          const { order, tickets } = await createOrder(tx, {
+            eventId, buyer: user, lines, holdSeconds: app.config.orderHoldSeconds,
+          });
+          const body = JSON.stringify({ order: serializeOrder(order), tickets: tickets.map(serializeTicket) });
+          return { status: 201, body };
+        },
+        () => validateLines(tx, eventId, lines),
+      ),
     );
-    reply.status(result.status).type('application/json; charset=utf-8').send(result.body);
+    return send(result);
   });
 }

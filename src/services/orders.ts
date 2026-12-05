@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import type { Tx } from '../db/pool.js';
+import type { Pool, Tx } from '../db/pool.js';
 import { AppError } from '../http/errors.js';
 import type { OrderShape, TicketShape } from '../http/serializers.js';
 import { newId } from '../ids.js';
@@ -45,8 +45,8 @@ export function mergeLines(lines: OrderLine[]): OrderLine[] {
  * unpublished while this order is being placed.
  */
 async function lockPublishedEvent(tx: Tx, eventId: string) {
-  const { rows } = await tx.query<{ org_id: string; status: string; starts_at: Date; now: Date }>(
-    'SELECT org_id, status, starts_at, now() AS now FROM events WHERE id = $1 FOR KEY SHARE',
+  const { rows } = await tx.query<{ org_id: string; status: string; starts_at: Date }>(
+    'SELECT org_id, status, starts_at FROM events WHERE id = $1 FOR KEY SHARE',
     [eventId],
   );
   const event = rows[0];
@@ -54,19 +54,39 @@ async function lockPublishedEvent(tx: Tx, eventId: string) {
   return event;
 }
 
-/** O3, O7: lock the requested ticket types in id order (global lock order). */
-async function lockTicketTypes(tx: Tx, eventId: string, lines: OrderLine[]): Promise<LockedTicketType[]> {
-  const ids = lines.map((l) => l.ticket_type_id);
+/**
+ * O3, O4: every line must name a ticket type of this event and stay within its
+ * max_per_order. Rows are matched by id, never by position.
+ */
+function checkLines(lines: OrderLine[], byId: Map<string, { max_per_order: number }>): void {
+  if (lines.some((l) => !byId.has(l.ticket_type_id))) {
+    throw new AppError('validation_error', 'Every ticket_type_id must belong to this event');
+  }
+  if (lines.some((l) => l.quantity > (byId.get(l.ticket_type_id) as { max_per_order: number }).max_per_order)) {
+    throw new AppError('max_per_order_exceeded', 'Quantity exceeds max_per_order for a ticket type');
+  }
+}
+
+/** The 400 checks without locks, for a reused key whose body differs (I3 precedence). */
+export async function validateLines(db: Pool | Tx, eventId: string, lines: OrderLine[]): Promise<void> {
+  const { rows } = await db.query<{ id: string; max_per_order: number }>(
+    'SELECT id, max_per_order FROM ticket_types WHERE event_id = $1 AND id = ANY($2::text[])',
+    [eventId, lines.map((l) => l.ticket_type_id)],
+  );
+  checkLines(lines, new Map(rows.map((r) => [r.id, r])));
+}
+
+/** O7: lock the requested ticket types in byte order of id (global lock order, locale independent). */
+async function lockTicketTypes(tx: Tx, eventId: string, lines: OrderLine[]): Promise<Map<string, LockedTicketType>> {
   const { rows } = await tx.query<LockedTicketType>(
     `SELECT id, price_cents, max_per_order, quantity, sales_start, sales_end
        FROM ticket_types WHERE event_id = $1 AND id = ANY($2::text[])
-      ORDER BY id FOR UPDATE`,
-    [eventId, ids],
+      ORDER BY id COLLATE "C" FOR UPDATE`,
+    [eventId, lines.map((l) => l.ticket_type_id)],
   );
-  if (rows.length !== ids.length) {
-    throw new AppError('validation_error', 'Every ticket_type_id must belong to this event');
-  }
-  return rows;
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  checkLines(lines, byId);
+  return byId;
 }
 
 /** O5: open on [sales_start, min(sales_end, starts_at)). */
@@ -76,15 +96,31 @@ function salesOpen(tt: LockedTicketType, startsAt: Date, now: Date): boolean {
   return now < startsAt;
 }
 
-/** O6: consumption is read in a statement issued after the row locks, so it sees every committed hold. */
-async function assertInStock(tx: Tx, tts: LockedTicketType[], lines: OrderLine[]): Promise<void> {
-  const { rows } = await tx.query<{ id: string; consumed: number }>(
-    `SELECT tt.id, ${consumedSql('tt.id')} AS consumed FROM ticket_types tt WHERE tt.id = ANY($1::text[])`,
-    [tts.map((t) => t.id)],
+/**
+ * O5, O6: one statement issued after the row locks gives the clock and the
+ * consumption, so the sales window and stock are judged at the same instant
+ * and every committed hold is seen.
+ */
+async function assertOpenAndInStock(
+  tx: Tx,
+  startsAt: Date,
+  lines: OrderLine[],
+  byId: Map<string, LockedTicketType>,
+): Promise<void> {
+  const { rows } = await tx.query<{ id: string; consumed: number; now: Date }>(
+    `SELECT tt.id, ${consumedSql('tt.id')} AS consumed, statement_timestamp() AS now
+       FROM ticket_types tt WHERE tt.id = ANY($1::text[])`,
+    [lines.map((l) => l.ticket_type_id)],
   );
   const consumed = new Map(rows.map((r) => [r.id, r.consumed]));
-  for (const [i, tt] of tts.entries()) {
-    if (tt.quantity - (consumed.get(tt.id) ?? 0) < (lines[i] as OrderLine).quantity) {
+  const now = (rows[0] as { now: Date }).now;
+  // D15: sales_closed is checked for every line before any sold_out.
+  if (!lines.every((l) => salesOpen(byId.get(l.ticket_type_id) as LockedTicketType, startsAt, now))) {
+    throw new AppError('sales_closed', 'Sales are closed for a ticket type');
+  }
+  for (const l of lines) {
+    const tt = byId.get(l.ticket_type_id) as LockedTicketType;
+    if (tt.quantity - (consumed.get(tt.id) ?? 0) < l.quantity) {
       throw new AppError('sold_out', 'Not enough tickets left');
     }
   }
@@ -123,23 +159,18 @@ export async function createOrder(
   input: { eventId: string; buyer: Buyer; lines: OrderLine[]; holdSeconds: number },
 ): Promise<{ order: OrderShape; tickets: TicketShape[] }> {
   const event = await lockPublishedEvent(tx, input.eventId);
-  const tts = await lockTicketTypes(tx, input.eventId, input.lines);
-  input.lines.forEach((l, i) => {
-    if (l.quantity > (tts[i] as LockedTicketType).max_per_order) {
-      throw new AppError('max_per_order_exceeded', 'Quantity exceeds max_per_order for a ticket type');
-    }
-  });
-  if (!tts.every((tt) => salesOpen(tt, event.starts_at, event.now))) {
-    throw new AppError('sales_closed', 'Sales are closed for a ticket type');
-  }
-  await assertInStock(tx, tts, input.lines);
+  const byId = await lockTicketTypes(tx, input.eventId, input.lines);
+  await assertOpenAndInStock(tx, event.starts_at, input.lines, byId);
 
-  const items = input.lines.map((l, i) => ({ ...l, unit_price_cents: (tts[i] as LockedTicketType).price_cents }));
+  const items = input.lines.map((l) => ({
+    ...l,
+    unit_price_cents: (byId.get(l.ticket_type_id) as LockedTicketType).price_cents,
+  }));
   const total = items.reduce((sum, i) => sum + i.quantity * i.unit_price_cents, 0);
   const orderId = newId();
   const { rows } = await tx.query<Omit<OrderShape, 'items'>>(
     `INSERT INTO orders (id, org_id, event_id, user_id, total_cents, status, expires_at)
-     VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $6 = 'pending' THEN now() + make_interval(secs => $7) END)
+     VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $6 = 'pending' THEN statement_timestamp() + make_interval(secs => $7) END)
      RETURNING id, user_id, event_id, total_cents, status, expires_at, card_last4, created_at`,
     [orderId, event.org_id, input.eventId, input.buyer.id, total, total > 0 ? 'pending' : 'paid', input.holdSeconds],
   );
