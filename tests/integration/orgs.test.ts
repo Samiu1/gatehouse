@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { newId } from '../../src/ids.js';
+import { addMember } from '../../src/services/orgs.js';
 import { closeTestPool, makeApp, resetDb, testPool } from '../helpers/app.js';
 import { bearer, seedOrg, seedUser, type TestUser } from '../helpers/fixtures.js';
 
@@ -130,6 +131,27 @@ describe('M3 list my orgs', () => {
     });
   });
 
+  it('M3: orgs come back oldest first by org creation, not by join time', async () => {
+    const a = await seedUser();
+    const b = await seedUser();
+    const older = (await createOrg(b, 'Older', 'older-org')).json().org;
+    const newer = (await createOrg(a, 'Newer', 'newer-org')).json().org;
+    await call('POST', members(older.id), b, { email: a.email, role: 'staff' });
+    const slugs = (await call('GET', '/api/orgs', a)).json().items.map((o: { slug: string }) => o.slug);
+    expect(slugs).toEqual(['older-org', 'newer-org']);
+    const p1 = (await call('GET', '/api/orgs?limit=1', a)).json();
+    const p2 = (await call('GET', `/api/orgs?limit=1&cursor=${p1.next_cursor}`, a)).json();
+    expect([p1.items[0].slug, p2.items[0].slug]).toEqual(['older-org', 'newer-org']);
+  });
+
+  it('M3: a cursor issued to another user is 400', async () => {
+    const a = await seedUser();
+    const b = await seedUser();
+    for (const s of ['org-a', 'org-b']) await createOrg(a, s, s);
+    const p1 = (await call('GET', '/api/orgs?limit=1', a)).json();
+    expect((await call('GET', `/api/orgs?cursor=${p1.next_cursor}`, b)).statusCode).toBe(400);
+  });
+
   it('M3: empty list for a user with no orgs', async () => {
     const u = await seedUser();
     const res = await call('GET', '/api/orgs', u);
@@ -237,6 +259,18 @@ describe('M6 add member', () => {
     const second = await seedUser();
     const asOwner = await call('POST', members(orgId), owner, { email: second.email, role: 'owner' });
     expect(asOwner.json().role).toBe('owner');
+  });
+
+  it('M6/D38: a caller demoted before the insert cannot add members (re-checked under the org lock)', async () => {
+    const owner = await seedUser();
+    const demoted = await seedUser();
+    const target = await seedUser();
+    const orgId = await seedOrg([{ user: owner, role: 'owner' }, { user: demoted, role: 'staff' }]);
+    await expect(addMember(testPool(), orgId, demoted.id, target.email, 'owner')).rejects.toMatchObject({
+      code: 'forbidden',
+    });
+    const { rows } = await testPool().query('SELECT 1 FROM memberships WHERE user_id = $1', [target.id]);
+    expect(rows).toHaveLength(0);
   });
 
   it('M6: unknown email is 404', async () => {

@@ -434,6 +434,7 @@ When an addendum drops: log it below, then `/hk-change <text>`. The agent must: 
 
 | Time (ET) | Change | IDs |
 |---|---|---|
+| 12:13 | hk-reviewer fixes: org list ordered by org creation (D39 replaces D37); add-member runs under the org lock with an owner re-check; insert and read are one statement (no 500 on a concurrent removal) | M3, M6 |
 | 12:05 | Orgs and members landed. GET /api/orgs ordered by join time (D37). Member PATCH/DELETE lock the org row and check last_owner before re-checking the caller's role, so mutual demotion gives 200 + 409 (D38) | M1-M10 |
 | 12:30 | hk-reviewer fixes: concurrent correct logins no longer get 429 (lock held through verify, failures-only recording); implausible login input is 401 not 400; threshold documented (D35, D36) | A4, A5 |
 | 12:10 | Auth landed. Login limit uses a per-email advisory lock to count and reserve an attempt, so concurrent guesses cannot exceed 11 x 401 | A1-A9 |

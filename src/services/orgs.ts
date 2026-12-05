@@ -43,17 +43,14 @@ export async function createOrg(pool: Pool, userId: string, name: string, slug: 
   });
 }
 
-/** M3: the caller's orgs in the order they joined (D37). Fetches limit + 1. */
+/** M3: the caller's orgs, oldest first by org creation (D39). Fetches limit + 1. */
 export async function listMyOrgs(pool: Pool, userId: string, limit: number, after: Cursor | null) {
-  // created_at/seq are the membership's keyset; the org's own timestamp is org_created_at.
-  const { rows } = await pool.query<{
-    id: string; name: string; slug: string; org_created_at: Date; role: Role; created_at: Date; seq: number;
-  }>(
-    `SELECT o.id, o.name, o.slug, o.created_at AS org_created_at, m.role, m.created_at, m.seq
+  const { rows } = await pool.query<OrgRow & { role: Role; seq: number }>(
+    `SELECT ${ORG_COLS}, o.seq, m.role
        FROM memberships m JOIN orgs o ON o.id = m.org_id
       WHERE m.user_id = $1
-        AND ($2::timestamptz IS NULL OR (m.created_at, m.seq) > ($2::timestamptz, $3::bigint))
-      ORDER BY m.created_at, m.seq
+        AND ($2::timestamptz IS NULL OR (o.created_at, o.seq) > ($2::timestamptz, $3::bigint))
+      ORDER BY o.created_at, o.seq
       LIMIT $4`,
     [userId, after?.createdAt ?? null, after?.seq ?? 0, limit + 1],
   );
@@ -91,21 +88,53 @@ export async function findMember(db: Pool | Tx, orgId: string, userId: string): 
   return rows[0] ?? null;
 }
 
-/** M6: unknown email 404; existing member 409 (the PK makes concurrent adds safe). */
-export async function addMember(pool: Pool, orgId: string, email: string, role: Role): Promise<MemberRow> {
-  const { rows: users } = await pool.query<{ id: string }>(
-    'SELECT id FROM users WHERE email_lower = $1',
-    [email.toLowerCase()],
-  );
-  const user = users[0];
-  if (!user) throw notFound();
-  const { rowCount } = await pool.query(
-    `INSERT INTO memberships (org_id, user_id, role) VALUES ($1, $2, $3)
-     ON CONFLICT (org_id, user_id) DO NOTHING`,
-    [orgId, user.id, role],
-  );
-  if (rowCount === 0) throw new AppError('already_member', 'User is already a member');
-  return (await findMember(pool, orgId, user.id)) as MemberRow;
+/** Lock the org row so every membership change serializes (D38). */
+async function lockOrg(tx: Tx, orgId: string): Promise<void> {
+  await tx.query('SELECT id FROM orgs WHERE id = $1 FOR UPDATE', [orgId]);
+}
+
+/** Under the org lock: the caller must still be an owner (D38). */
+async function recheckOwner(tx: Tx, orgId: string, callerId: string): Promise<void> {
+  const caller = await findMember(tx, orgId, callerId);
+  if (!caller) throw notFound();
+  if (caller.role !== 'owner') throw new AppError('forbidden', 'Forbidden');
+}
+
+/**
+ * M6: unknown email 404; existing member 409 (the PK makes concurrent adds safe).
+ * Runs under the org lock so a caller demoted mid-flight cannot add an owner (D38).
+ * Insert and read are one statement, so a concurrent removal cannot turn this into a 500.
+ */
+export async function addMember(
+  pool: Pool,
+  orgId: string,
+  callerId: string,
+  email: string,
+  role: Role,
+): Promise<MemberRow> {
+  return withTx(pool, async (tx) => {
+    await lockOrg(tx, orgId);
+    await recheckOwner(tx, orgId, callerId);
+    const { rows: users } = await tx.query<{ id: string }>(
+      'SELECT id FROM users WHERE email_lower = $1',
+      [email.toLowerCase()],
+    );
+    const user = users[0];
+    if (!user) throw notFound();
+    const { rows } = await tx.query<MemberRow>(
+      `WITH ins AS (
+         INSERT INTO memberships (org_id, user_id, role) VALUES ($1, $2, $3)
+         ON CONFLICT (org_id, user_id) DO NOTHING
+         RETURNING user_id, role, created_at, seq
+       )
+       SELECT ins.user_id, u.email, u.name, u.created_at AS user_created_at,
+              ins.role, ins.created_at, ins.seq
+         FROM ins JOIN users u ON u.id = ins.user_id`,
+      [orgId, user.id, role],
+    );
+    if (!rows[0]) throw new AppError('already_member', 'User is already a member');
+    return rows[0];
+  });
 }
 
 /**
@@ -122,7 +151,7 @@ async function underOrgLock<T>(
   apply: (tx: Tx, target: MemberRow) => Promise<T>,
 ): Promise<T> {
   return withTx(pool, async (tx) => {
-    await tx.query('SELECT id FROM orgs WHERE id = $1 FOR UPDATE', [orgId]);
+    await lockOrg(tx, orgId);
     const target = await findMember(tx, orgId, targetId);
     if (!target) throw notFound();
     if (target.role === 'owner' && removesOwner(target)) {
@@ -132,9 +161,7 @@ async function underOrgLock<T>(
       );
       if ((rows[0]?.n ?? 0) <= 1) throw lastOwner();
     }
-    const caller = await findMember(tx, orgId, callerId);
-    if (!caller) throw notFound();
-    if (caller.role !== 'owner') throw new AppError('forbidden', 'Forbidden');
+    await recheckOwner(tx, orgId, callerId);
     return apply(tx, target);
   });
 }

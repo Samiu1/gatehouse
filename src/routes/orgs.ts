@@ -73,10 +73,7 @@ export async function orgRoutes(app: FastifyInstance): Promise<void> {
     const limit = parseLimit(req.query.limit);
     const after = decodeCursor(secret, scope, req.query.cursor);
     const rows = await listMyOrgs(app.pool, user.id, limit, after);
-    return buildPage(rows, limit, secret, scope, (r) => ({
-      ...serializeOrg({ ...r, created_at: r.org_created_at }),
-      role: r.role,
-    }));
+    return buildPage(rows, limit, secret, scope, (r) => ({ ...serializeOrg(r), role: r.role }));
   });
 
   app.get<{ Params: OrgParams }>('/orgs/:orgId', async (req) => {
@@ -100,7 +97,7 @@ export async function orgRoutes(app: FastifyInstance): Promise<void> {
     assertKnownFields(body, ['email', 'role']);
     const email = requireEmail(body);
     const role = requireRoleField(body);
-    const member = await addMember(app.pool, m.orgId, email, role);
+    const member = await addMember(app.pool, m.orgId, m.userId, email, role);
     reply.status(201);
     return serializeMember(member);
   });
